@@ -81,6 +81,7 @@ _EVENT_NAMES = {
     22: "D1_CONTEXT_AUX",
     23: "MOVIE_GATE_REJECT",
     24: "OBS_SNAPSHOT_V1",
+    25: "ADAPTIVE_V1",
 }
 _NAME_TO_EVENT = {name: event for event, name in _EVENT_NAMES.items()}
 # This mirrors format_record() in smoothaf_logger.c.  All other events use

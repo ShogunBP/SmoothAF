@@ -31,7 +31,7 @@ sys.modules[SPEC.name] = BASE
 SPEC.loader.exec_module(BASE)
 
 OBS_SNAPSHOT_V1_EVENT = BASE.OBS_SNAPSHOT_V1_EVENT
-OBS_SESSION_START_EVENT = 25  # proposed B2-O3.3c event; not accepted by D
+OBS_SESSION_START_EVENT = 26  # proposed B2-O3.3c event; not accepted by D
 RECORD_SIZE = BASE.RECORD_SIZE
 ObservationEvent = BASE.ObservationEvent
 OpaqueRecord = BASE.OpaqueRecord
