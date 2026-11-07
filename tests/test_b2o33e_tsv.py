@@ -170,7 +170,12 @@ class B2O33ETsvTests(unittest.TestCase):
                 MODULE.COLLECTION.CollectionArtifact(data, binary_manifest)
             )
 
-    def test_event_25_and_event_zero_are_not_recoverable_from_unknown_text(self):
+    def test_adaptive_v1_is_recoverable_and_unknown_events_remain_opaque(self):
+        adaptive = self.line(1, "ADAPTIVE_V1", 9, (1, 2, 3, 196610, 16, 6))
+        result = MODULE.parse_tsv(adaptive)
+        self.assertEqual(result.errors, ())
+        self.assertEqual(result.records[0].event_type, 25)
+        self.assertEqual(result.records[0].event_name, "ADAPTIVE_V1")
         for episode in (0, 1):
             data = self.line(1, "UNKNOWN", episode, (257, 1, 2, 3, 4, 5))
             result = MODULE.parse_tsv(data)

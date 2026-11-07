@@ -751,6 +751,25 @@ static void test_movie_gate_reject_contract(void) {
     PASS();
 }
 
+static void test_adaptive_v1_contract(void) {
+    TEST("adaptive_v1_contract");
+    struct smoothaf_persist_log_buffer buf;
+    struct smoothaf_persist_log_batch batch;
+
+    reset_logger(&buf);
+    enable_logger(&buf);
+    ASSERT_TRUE(smoothaf_persist_log_adaptive_v1(
+                    &buf, 5000u, 9u, 1u, 2u, 3u, 3u, 2u, 16u,
+                    SMOOTHAF_PERSIST_LOG_ADAPTIVE_TERMINATION),
+                "Adaptive V1 event accepted");
+    ASSERT_EQ(smoothaf_persist_log_consume_batch(&buf, &batch), 1u,
+              "Adaptive V1 event consumed");
+    ASSERT_STREQ(batch.lines[0],
+                 "5000\tADAPTIVE_V1\t9\t1\t2\t3\t196610\t16\t6",
+                 "Adaptive V1 payload serializes lifecycle/stage/step/budget");
+    PASS();
+}
+
 static void test_semantic_result_values(void) {
     TEST("semantic_result_values");
     struct smoothaf_persist_log_buffer buf;
@@ -1288,6 +1307,7 @@ int main(void) {
     test_logging_off_no_interference();
     test_specific_events();
     test_movie_gate_reject_contract();
+    test_adaptive_v1_contract();
     test_semantic_result_values();
     test_small_batches();
     test_flush_batch();

@@ -33,7 +33,7 @@ The normal module path contains no direct FIO calls in the AF task or menu callb
 
 1. Run `.\build-smoothaf.ps1 -TestOnly` and preserve the `(SIMULATION)` label on benchmark output.
 2. Use host tests to validate mode, arm, episode, 4/6/8/12 command limits, AUTO and recovery reservations, fixed deadline, settle, cooldown, cancellation, failure policy and STOP/PANIC. Host tests do not prove lens movement safety on camera.
-3. Build ARM only in an isolated staging copy. Validate `Will load on: 600D`, the generated `DEP` count and ELF ARM/EABI5. For the semaphore diagnosis, preserve only the identified candidate at `artifacts/v0.8/smoothaf.mo`; do not install it automatically. Record the final clean-commit size, hash and Build ID with the build output.
+3. Build ARM only in an isolated staging copy. Validate `Will load on: 600D`, the generated `DEP` count and ELF ARM/EABI5. For the semaphore diagnosis, preserve only the identified candidate at `artifacts/versions/v0.8/smoothaf.mo`; do not install it automatically. Record the final clean-commit size, hash and Build ID with the build output.
 4. Test DRY RUN first in photographic LiveView with recording stopped. Confirm state/request changes and zero lens movement.
 5. Test Movie Dry Run separately in normal H.264 recording. Start the monitor before recording, select `Vlog AF Mode=DRY RUN`, manually arm one episode, and use a second phone/camera to record the ML display. Confirm recording start/end events, sample count, validity/confidence, score, duration, blur transitions and zero `AF Lens Calls`; custom and RAW recording must remain blocked. The existing menu is the least-invasive visibility path, but it may not remain open or refresh over the recording UI; treat its values as opportunistic and use the fixed RAM Log Page/Log Entry after the clip as the authoritative fallback.
 6. Exercise four short scenes: initially focused static target, nearly focused target, heavily defocused target and a subject approaching/receding. Use short clips first; stop immediately on recording corruption, task stall, abnormal heat, battery/card warning or any unexpected lens command.
@@ -79,7 +79,7 @@ artefato abaixo é reprodutível e identificado, mas a aprovação experimental 
 validação de quiescência do loader/tarefas continuam separadas da aprovação de
 build.
 - The staged module is an `ELF 32-bit LSB relocatable, ARM, EABI5 version 1 (SYSV)` `.mo`; undefined symbols are Legacy-resolved imports, including `lens_focus`, `get_ms_clock`, VRAM, task, menu and semaphore APIs. The Legacy build does not emit a separate `.elf`; the `.mo` is the inspected relocatable ELF.
-- The embedded Build ID is checked against the clean source commit. The pre-build v0.8 artifact is preserved as `artifacts/v0.8/smoothaf.mo.pre-d1-review`; no historical artifact was deleted.
+- The embedded Build ID is checked against the clean source commit. The pre-build v0.8 artifact is preserved as `artifacts/backups/v0.8/smoothaf.mo.pre-d1-review`; no historical artifact was deleted.
 - **Final clean ARM B2-D1 candidate (2026-11-05):** `Will load on: 600D`, `DEP=39`, size `129044` bytes, SHA-256 `9b76738604b2ca8f062669f0b4f5a4db6216419505a674efa5702a834dd8f9f3`, Build ID `f70d3c3dbbd6-600D.102`, format ARM/EABI5 relocatable. The source commit is `f70d3c3` and the build used Legacy Lua Fix with `600D_102.SYM` in isolated staging.
 - Final ELF section sizes are `.text=66432`, `.rodata=756`, `.rodata.str1.1=9628`, `.data=17192`, `.config_vars=368`, `.module_strings=119` and `.bss=21244` bytes. The inferred static writable footprint is `38923` bytes (`.data + .config_vars + .module_strings + .bss`), before loader, task, semaphore and other runtime overhead. The persistent logger ring is 9216 bytes (255 usable records), its batch buffer is 4096 bytes, and the configured task stacks are each `0x1000` bytes.
 - `arm-none-eabi-nm -u` reports Legacy/runtime imports including `FIO_CreateFile`, `FIO_WriteFile`, `FIO_CloseFile`, `get_numbered_file_name`, `is_dir`, `lens_focus`, `get_ms_clock`, VRAM, task, menu and semaphore APIs. This is an undefined-import inventory only; it does not prove runtime ABI compatibility, symbol behavior, cache/DMA behavior, task scheduling or camera safety. No separate `.elf` or linked executable is emitted by this Legacy build.
@@ -119,7 +119,7 @@ The earlier semaphore-diagnosis candidate below is historical evidence only. It 
 
 ### Historical diagnostic candidate (2026-11-05)
 
-- Historical artifact: `artifacts/v0.8/smoothaf.mo` at that time, Build ID `ebc2b5e65bc2-600D.102`, size `107788` bytes, SHA-256 `a5945b7f5d68d9179be513cc25a17204b24d78ac7b613982b014ee152cb3da1a`, format ARM/EABI5 relocatable, target `Will load on: 600D`, `DEP=38`.
+- Historical artifact: `artifacts/versions/v0.8/smoothaf.mo` at that time, Build ID `ebc2b5e65bc2-600D.102`, size `107788` bytes, SHA-256 `a5945b7f5d68d9179be513cc25a17204b24d78ac7b613982b014ee152cb3da1a`, format ARM/EABI5 relocatable, target `Will load on: 600D`, `DEP=38`.
 - It was not installed. The current designated candidate is the final clean B2-D1 artifact recorded above; historical `smoothaf.mo.pre-*` files remain preserved and are not installation candidates.
 
 For any later authorized diagnostic installation, first verify the camera displays the exact Build ID from the approved delivery after loading that exact file. Keep `Enable=OFF`, monitoring/AF inactive, and logger/FIO OFF. Open only the read-only Runtime Diagnostics page, record all fields once, and do not select START, Focus Test, ACTIVE, STOP/PANIC, or any movement-related control. If the Build ID is absent/mismatched, or any task remains active during unload, stop and return to NO-GO; do not install another candidate or perform physical movement.
@@ -133,7 +133,7 @@ For any later authorized diagnostic installation, first verify the camera displa
 - Menu regression: passed (`SmoothAF menu regression tests passed`).
 - ARM build: passed in a temporary staging copy of the Legacy tree using `600D_102.SYM`; the original Legacy tree was not modified.
 - Build output: `Will load on: 600D`, `DEP=23`.
-- Experimental module: `artifacts/v0.6/smoothaf.mo`, 24352 bytes, SHA-256 `7d55bb2d98f7d73bf2c8620623519f84afe85a1eb3ec23467ddf30e98254ddce`.
+- Experimental module: `artifacts/versions/v0.6/smoothaf.mo`, 24352 bytes, SHA-256 `7d55bb2d98f7d73bf2c8620623519f84afe85a1eb3ec23467ddf30e98254ddce`.
 - Format: `ELF 32-bit LSB relocatable, ARM, EABI5 version 1 (SYSV)`.
 - No physical v0.6 validation or SD-card installation was performed.
 - The Legacy loader has no general task join/kill guarantee. A task that remains active after deinit's bounded wait is an unload hazard; do not unload, reload or replace the module while a task is active.
@@ -148,7 +148,7 @@ The v0.6 result proves compilation and dependency resolution for the supplied Le
 - ARM build: passed in a temporary staging copy of the repository and Legacy tree; `Will load on: 600D`, `DEP=23`.
 - Experimental staging module: 21736 bytes, SHA-256 `42d2c12e3c9ed462c68b45d8382da542273d4861090d3053bc0edc692d19448b`.
 - Format: `ELF 32-bit LSB relocatable, ARM, EABI5`.
-- The pre-existing `artifacts/consolidated/smoothaf.mo` was preserved at 17864 bytes with SHA-256 `9a600fc9f3acd92c027095819e8bfdeea8a440c2cf16fd8f28989006d94a566c`.
+- The pre-existing `artifacts/backups/consolidated/smoothaf.mo` was preserved at 17864 bytes with SHA-256 `9a600fc9f3acd92c027095819e8bfdeea8a440c2cf16fd8f28989006d94a566c`.
 - No physical v0.5 validation or SD-card installation was performed.
 
 The ARM result proves compilation and dependency resolution for the supplied Legacy/symbol inputs only. It does not prove runtime ABI compatibility, physical movement, focus acquisition or Vlog Monitor behavior on camera.
@@ -165,7 +165,7 @@ This ARM result proves compilation and dependency resolution for the blocked ada
 
 ## SmoothAF v0.3 build record
 
-- Artifact: `artifacts/consolidated/smoothaf.mo`
+- Artifact: `artifacts/backups/consolidated/smoothaf.mo`
 - Size: 16460 bytes
 - SHA-256: `b7639ab3afca22ddc55b39e6b0f949363c16fd29aa62f2c1bd4d41a89ba1f8cb`
 - Dependency check: 23 dependencies; `Will load on: 600D`

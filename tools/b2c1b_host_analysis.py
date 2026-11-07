@@ -493,8 +493,8 @@ def write_detail_csv(report: dict, path: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--log", type=Path, default=ROOT / "logs" / "SMTH003.LOG")
-    parser.add_argument("--json", type=Path, default=ROOT / "artifacts" / "B2-C1b.json")
-    parser.add_argument("--csv", type=Path, default=ROOT / "artifacts" / "B2-C1b.robustness.csv")
+    parser.add_argument("--json", type=Path, default=ROOT / "artifacts" / "reports" / "observability" / "B2-C1b.json")
+    parser.add_argument("--csv", type=Path, default=ROOT / "artifacts" / "reports" / "observability" / "B2-C1b.robustness.csv")
     args = parser.parse_args()
     source, raw, rows, errors = _load_canonical(args.log)
     report = build_report(source, raw, rows, errors)

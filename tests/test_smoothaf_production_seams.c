@@ -92,6 +92,11 @@ static void test_stage_configuration_and_selection(void)
     CHECK(SMOOTHAF_STAGE_BUDGET_DEFAULT == 8 &&
           SMOOTHAF_STAGE_BUDGET_EXTENDED == 16,
           "8-versus-16 comparison budgets remain explicit and local");
+    CHECK(smoothaf_stage_effective_budget(8) == 8 &&
+          smoothaf_stage_effective_budget(16) == 16 &&
+          smoothaf_stage_effective_budget(9) == 8 &&
+          smoothaf_stage_effective_budget(15) == 8,
+          "adaptive budget normalization exposes only the 8/16 pair");
     CHECK(smoothaf_stage_effective_step(0, 3) == 3 &&
           smoothaf_stage_effective_step(9, 2) == 2,
           "invalid stage settings use the legacy fallback");

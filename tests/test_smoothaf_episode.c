@@ -479,6 +479,295 @@ static void test_adaptive_stage_command_selection(void)
           "Adaptive OFF preserves the historical Vlog step");
 }
 
+static void test_adaptive_stage_steps_are_independent(void)
+{
+    struct smoothaf_vlog_af vlog_step_one;
+    struct smoothaf_vlog_af vlog_step_three;
+    int direction_one;
+    int direction_three;
+    int step_one;
+    int step_three;
+
+    smoothaf_vlog_af_init(&vlog_step_one);
+    smoothaf_vlog_af_init(&vlog_step_three);
+    smoothaf_vlog_af_set_algorithm(&vlog_step_one,
+                                   SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_set_algorithm(&vlog_step_three,
+                                   SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_new_episode(&vlog_step_one, SMOOTHAF_VLOG_AF_ACTIVE,
+                                 1, 1000);
+    smoothaf_vlog_af_new_episode(&vlog_step_three, SMOOTHAF_VLOG_AF_ACTIVE,
+                                 1, 1000);
+    vlog_step_one.state = SMOOTHAF_VLOG_AF_PROBING;
+    vlog_step_three.state = SMOOTHAF_VLOG_AF_PROBING;
+
+    /* The legacy Vlog Step is deliberately varied.  Adaptive Medium/Fine are
+     * their own menu values and must reach the shared episode seam unchanged. */
+    smoothaf_episode_configure_adaptive(&vlog_step_one, 1, 1, 1, 1,
+                                        5, 2, 1, 1,
+                                        SMOOTHAF_STAGE_BUDGET_DEFAULT);
+    smoothaf_episode_configure_adaptive(&vlog_step_three, 1, 1, 1, 1,
+                                        5, 2, 1, 3,
+                                        SMOOTHAF_STAGE_BUDGET_DEFAULT);
+    CHECK(vlog_step_one.adaptive_medium_step == 2 &&
+          vlog_step_one.adaptive_fine_step == 1 &&
+          vlog_step_three.adaptive_medium_step == 2 &&
+          vlog_step_three.adaptive_fine_step == 1,
+          "Adaptive Medium/Fine steps do not inherit Vlog Step");
+
+    smoothaf_episode_mark_adaptive_blur(&vlog_step_one, 1);
+    smoothaf_episode_mark_adaptive_blur(&vlog_step_three, 1);
+    CHECK(smoothaf_episode_next_command(&vlog_step_one,
+                                        SMOOTHAF_VLOG_DIRECTION_A, 1, 1,
+                                        &direction_one, &step_one) == 1 &&
+          smoothaf_episode_next_command(&vlog_step_three,
+                                        SMOOTHAF_VLOG_DIRECTION_A, 1, 3,
+                                        &direction_three, &step_three) == 1 &&
+          step_one == 3 && step_three == 3,
+          "Adaptive EXTREME travel remains legal and independent of Vlog Step");
+    smoothaf_episode_commit_move(&vlog_step_one, direction_one, step_one, 100);
+    smoothaf_episode_commit_move(&vlog_step_three, direction_three, step_three,
+                                 100);
+    smoothaf_episode_prepare_score(&vlog_step_one, 1100, 220);
+    smoothaf_episode_prepare_score(&vlog_step_three, 1100, 220);
+    CHECK(smoothaf_episode_next_command(&vlog_step_one,
+                                        SMOOTHAF_VLOG_DIRECTION_A, 1, 1,
+                                        &direction_one, &step_one) == 1 &&
+          smoothaf_episode_next_command(&vlog_step_three,
+                                        SMOOTHAF_VLOG_DIRECTION_A, 1, 3,
+                                        &direction_three, &step_three) == 1 &&
+          step_one == 2 && step_three == 2,
+          "Adaptive MEDIUM uses its configured step, not Vlog Step");
+    smoothaf_episode_commit_move(&vlog_step_one, direction_one, step_one, 300);
+    smoothaf_episode_commit_move(&vlog_step_three, direction_three, step_three,
+                                 300);
+    smoothaf_episode_prepare_score(&vlog_step_one, 1200, 420);
+    smoothaf_episode_prepare_score(&vlog_step_three, 1200, 420);
+    CHECK(smoothaf_episode_next_command(&vlog_step_one,
+                                        SMOOTHAF_VLOG_DIRECTION_A, 1, 1,
+                                        &direction_one, &step_one) == 1 &&
+          smoothaf_episode_next_command(&vlog_step_three,
+                                        SMOOTHAF_VLOG_DIRECTION_A, 1, 3,
+                                        &direction_three, &step_three) == 1 &&
+          step_one == 2 && step_three == 2,
+          "Adaptive MEDIUM remains independent on the next response");
+    smoothaf_episode_commit_move(&vlog_step_one, direction_one, step_one, 500);
+    smoothaf_episode_commit_move(&vlog_step_three, direction_three, step_three,
+                                 500);
+    smoothaf_episode_prepare_score(&vlog_step_one, 1300, 620);
+    smoothaf_episode_prepare_score(&vlog_step_three, 1300, 620);
+    CHECK(smoothaf_episode_next_command(&vlog_step_one,
+                                        SMOOTHAF_VLOG_DIRECTION_A, 1, 1,
+                                        &direction_one, &step_one) == 1 &&
+          smoothaf_episode_next_command(&vlog_step_three,
+                                        SMOOTHAF_VLOG_DIRECTION_A, 1, 3,
+                                        &direction_three, &step_three) == 1 &&
+          step_one == 1 && step_three == 1,
+          "Adaptive FINE uses its configured step, not Vlog Step");
+
+    smoothaf_vlog_af_init(&vlog_step_one);
+    smoothaf_vlog_af_set_algorithm(&vlog_step_one,
+                                   SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_new_episode(&vlog_step_one, SMOOTHAF_VLOG_AF_ACTIVE,
+                                 1, 1000);
+    vlog_step_one.state = SMOOTHAF_VLOG_AF_PROBING;
+    smoothaf_episode_configure_adaptive(&vlog_step_one, 0, 1, 1, 1,
+                                        1, 1, 1, 2,
+                                        SMOOTHAF_STAGE_BUDGET_DEFAULT);
+    CHECK(smoothaf_episode_next_command(&vlog_step_one,
+                                        SMOOTHAF_VLOG_DIRECTION_A, 1, 3,
+                                        &direction_one, &step_one) == 1 &&
+          step_one == 3,
+          "Adaptive OFF preserves the historical Vlog Step fallback");
+}
+
+static void test_adaptive_budget_trace(void)
+{
+    const int budgets[] = {
+        SMOOTHAF_STAGE_BUDGET_DEFAULT,
+        SMOOTHAF_STAGE_BUDGET_EXTENDED
+    };
+    size_t budget_index;
+
+    for (budget_index = 0;
+         budget_index < sizeof(budgets) / sizeof(budgets[0]);
+         budget_index++)
+    {
+        struct smoothaf_vlog_af af;
+        int direction;
+        int step;
+        int logical_displacement = 0;
+        int score = 1000;
+        int commands = 0;
+
+        smoothaf_vlog_af_init(&af);
+        smoothaf_vlog_af_set_algorithm(&af,
+                                       SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+        smoothaf_vlog_af_set_episode_limit(&af, budgets[budget_index]);
+        smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, score);
+        af.state = SMOOTHAF_VLOG_AF_PROBING;
+        smoothaf_episode_configure_adaptive(&af, 1, 1, 1, 1,
+                                            SMOOTHAF_STAGE_EXTREME_TRAVEL_DEFAULT,
+                                            2, 1, 3, budgets[budget_index]);
+        smoothaf_episode_mark_adaptive_blur(&af, 1);
+
+        while (af.armed && commands < budgets[budget_index])
+        {
+            CHECK(smoothaf_episode_next_command(&af,
+                                                SMOOTHAF_VLOG_DIRECTION_A,
+                                                1, 3, &direction, &step) == 1,
+                  "adaptive trace requests a command before its budget");
+            CHECK(step >= 1 && step <= SMOOTHAF_STAGE_DRIVER_MAX_STEP,
+                  "adaptive trace never requests an illegal physical step");
+            smoothaf_episode_commit_move(&af, direction, step,
+                                         100u + (uint32_t)commands * 200u);
+            logical_displacement += step;
+            commands++;
+
+            /* Use the canonical Current Vlog result recorder, then the
+             * production adaptive-history update.  A monotonic trace keeps the
+             * episode alive until the selected budget, while cooldown advance
+             * models the normal monitor pass between accepted commands. */
+            score += 100;
+            smoothaf_vlog_af_record_result(&af, score,
+                                           220u + (uint32_t)commands * 200u);
+            smoothaf_episode_record_adaptive_result(&af, score);
+            smoothaf_vlog_af_advance_cooldown(
+                &af, 220u + (uint32_t)commands * 200u);
+        }
+
+        CHECK(commands == budgets[budget_index],
+              "adaptive trace terminates at the selected 8/16 budget");
+        CHECK(af.commands == (uint32_t)budgets[budget_index] &&
+              af.algorithm_commands == (uint32_t)budgets[budget_index],
+              "effective algorithm command count matches the selected budget");
+        CHECK(logical_displacement > commands,
+              "logical displacement is distinct from physical command count");
+        CHECK(!af.armed && af.state == SMOOTHAF_VLOG_AF_COMPLETE &&
+              af.episode_result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT,
+              "adaptive budget termination is reported as SEARCH_LIMIT");
+    }
+}
+
+static void test_adaptive_hunting_trace(void)
+{
+    struct smoothaf_vlog_af af;
+    int direction;
+    int step;
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+    smoothaf_episode_configure_adaptive(&af, 1, 1, 1, 1, 5, 2, 1, 3, 8);
+    smoothaf_episode_mark_adaptive_blur(&af, 1);
+
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 3, &direction, &step) == 1,
+          "hunting trace starts with a physical command");
+    smoothaf_episode_commit_move(&af, direction, step, 100);
+    smoothaf_vlog_af_record_result(&af, 1100, 220);
+    smoothaf_episode_record_adaptive_result(&af, 1100);
+    smoothaf_vlog_af_advance_cooldown(&af, 1220);
+    CHECK(af.reversals == 0 && af.direction == 1,
+          "improvement does not reverse the search direction");
+
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 3, &direction, &step) == 1,
+          "hunting trace continues after peak approach");
+    smoothaf_episode_commit_move(&af, direction, step, 1300);
+    smoothaf_vlog_af_record_result(&af, 900, 1420);
+    smoothaf_episode_record_adaptive_result(&af, 900);
+    CHECK(af.episode_result == SMOOTHAF_VLOG_AF_RESULT_WORSE &&
+          af.reversals == 1 && af.direction == -1,
+          "a post-peak deterioration causes one bounded reversal");
+    CHECK(smoothaf_stage_select_adaptive(&(struct smoothaf_stage_history){
+              af.adaptive_trend, af.adaptive_previous_trend,
+              af.adaptive_confidence, af.adaptive_texture_valid,
+              af.adaptive_movements, af.adaptive_blur_confirmed,
+              af.adaptive_overshoot, af.adaptive_travel.remaining,
+              af.adaptive_previous_stage}) == SMOOTHAF_STAGE_FINE,
+          "post-peak deterioration selects FINE refinement");
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 3, &direction, &step) == 1,
+          "hunting trace permits the bounded reversal command");
+    smoothaf_episode_commit_move(&af, direction, step, 1500);
+    smoothaf_vlog_af_record_result(&af, 800, 1620);
+    smoothaf_episode_record_adaptive_result(&af, 800);
+    CHECK(!af.armed && af.state == SMOOTHAF_VLOG_AF_COMPLETE,
+          "persistent deterioration terminates instead of hunting forever");
+    CHECK(af.commands == 3 && af.reversals == SMOOTHAF_VLOG_AF_MAX_REVERSALS,
+          "oscillating scores remain bounded by the reversal limit");
+
+    af.armed = 1;
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+    af.adaptive_confidence = 0;
+    af.adaptive_texture_valid = 0;
+    af.adaptive_stage = SMOOTHAF_STAGE_REACQUIRE;
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 3, &direction, &step) == 2,
+          "lost texture maps to passive REACQUIRE, not a lens command");
+}
+
+static void test_adaptive_convergence_hold_and_reacquire(void)
+{
+    struct smoothaf_vlog_af af;
+    int direction;
+    int step;
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+    smoothaf_episode_configure_adaptive(&af, 1, 1, 1, 1, 5, 2, 1, 3, 8);
+    smoothaf_episode_mark_adaptive_blur(&af, 1);
+
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 3, &direction, &step) == 1,
+          "adaptive convergence starts with a movement");
+    smoothaf_episode_commit_move(&af, direction, step, 100);
+    smoothaf_vlog_af_record_result(&af, 1100, 220);
+    smoothaf_episode_record_adaptive_result(&af, 1100);
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 3, &direction, &step) == 1,
+          "adaptive search takes a bounded refinement sample");
+    smoothaf_episode_commit_move(&af, direction, step, 300);
+    smoothaf_vlog_af_record_result(&af, 1095, 420);
+    smoothaf_episode_record_adaptive_result(&af, 1095);
+    CHECK(af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CANDIDATE,
+          "a meaningful local peak enters CANDIDATE");
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 3, &direction, &step) == 2,
+          "CANDIDATE requests a stationary confirmation");
+    CHECK(af.commands == 2, "candidate confirmation does not consume budget");
+    CHECK(!smoothaf_vlog_af_adaptive_observe(&af, 1090, 1, 1, 1),
+          "first confirmation remains provisional");
+    CHECK(smoothaf_vlog_af_adaptive_observe(&af, 1095, 1, 1, 1),
+          "second consistent confirmation converges");
+    CHECK(af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CONVERGED &&
+          af.adaptive_stage == SMOOTHAF_STAGE_HOLD &&
+          af.episode_result == SMOOTHAF_VLOG_AF_RESULT_CONVERGED,
+          "CONVERGED publishes a passive HOLD");
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 3, &direction, &step) == 2 &&
+          af.commands == 2,
+          "HOLD never issues lens movement or consumes budget");
+    CHECK(smoothaf_vlog_af_adaptive_observe(&af, 800, 1, 1, 0) &&
+          af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CONVERGED,
+          "one deterioration sample does not release HOLD");
+    CHECK(!smoothaf_vlog_af_adaptive_observe(&af, 780, 1, 1, 0) &&
+          af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_REACQUIRE,
+          "persistent deterioration releases HOLD hysteretically");
+    CHECK(!smoothaf_vlog_af_adaptive_observe(&af, 1090, 1, 1, 1) &&
+          af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_SEARCHING,
+          "usable evidence reopens SEARCHING after REACQUIRE");
+    CHECK(smoothaf_vlog_af_adaptive_observe(&af, 1090, 1, 1, 1) == 0 &&
+          af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_SEARCHING,
+          "a single reopened sample does not reconverge without a candidate");
+}
+
 static void test_extreme_budget_comparison(void)
 {
     struct episode_sim baseline;
@@ -664,6 +953,10 @@ int main(void)
     test_cancellation_phases();
     test_adaptive_score_ownership();
     test_adaptive_stage_command_selection();
+    test_adaptive_stage_steps_are_independent();
+    test_adaptive_budget_trace();
+    test_adaptive_hunting_trace();
+    test_adaptive_convergence_hold_and_reacquire();
     test_extreme_budget_comparison();
     test_fixed_deadline_and_limits();
     test_recovery_with_physical_trace();

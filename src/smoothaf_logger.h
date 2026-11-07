@@ -107,6 +107,10 @@ typedef enum smoothaf_persist_log_event_type {
     /* B2-O3.3 passive observation snapshot.  This is additive; the fixed
      * record ABI and all historical payload contracts remain unchanged. */
     SMOOTHAF_PERSIST_LOG_OBS_SNAPSHOT_V1  = 24,  /* B2-O3.2 OBS_SNAPSHOT_V1 */
+
+    /* B2-O8.1 Adaptive Stages lifecycle.  Additive and fixed-width; older
+     * TSV consumers may ignore this event type safely. */
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_V1       = 25,  /* lifecycle/stage/budget */
 } smoothaf_persist_log_event_type_e;
 
 /* MOVIE_GATE_REJECT payload contract (schema version 1).
@@ -225,6 +229,20 @@ typedef enum smoothaf_persist_log_cancel_reason {
     SMOOTHAF_PERSIST_LOG_CANCEL_PANIC    = 2,
     SMOOTHAF_PERSIST_LOG_CANCEL_CONFIG   = 3,
 } smoothaf_persist_log_cancel_reason_e;
+
+/* ENVIRONMENTAL subtypes used by the fixed-width diagnostic contract. */
+#define SMOOTHAF_PERSIST_LOG_ENV_PRE_SETTLE_DISCARD 2u
+
+/* ADAPTIVE_V1 transition reasons. */
+
+typedef enum smoothaf_persist_log_adaptive_reason {
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_INITIAL       = 1,
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_LIFECYCLE     = 2,
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_STAGE         = 3,
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_STEP          = 4,
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_BUDGET        = 5,
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_TERMINATION   = 6,
+} smoothaf_persist_log_adaptive_reason_e;
 
 /* Safety pause reasons */
 typedef enum smoothaf_persist_log_safety_reason {
@@ -399,6 +417,12 @@ bool smoothaf_persist_log_write_error(struct smoothaf_persist_log_buffer *buf, u
 bool smoothaf_persist_log_cancelled(struct smoothaf_persist_log_buffer *buf, uint32_t ts,
                              uint16_t episode_id, uint8_t cancel_reason,
                              uint8_t cmds_executed);
+bool smoothaf_persist_log_adaptive_v1(
+                               struct smoothaf_persist_log_buffer *buf, uint32_t ts,
+                               uint16_t episode_id, uint8_t adaptive_enabled,
+                               uint8_t lifecycle, uint8_t stage,
+                               uint8_t configured_step, uint8_t effective_step,
+                               uint8_t budget, uint8_t reason);
 bool smoothaf_persist_log_movie_gate_reject(
                               struct smoothaf_persist_log_buffer *buf, uint32_t ts,
                               uint8_t origin, uint8_t reason, uint32_t gates,
@@ -517,6 +541,10 @@ void smoothaf_persist_log_set_write_fail_next(bool fail);
   *                     [3]=valid, [4]=confident, [5]=reserved
   * D1_SERIES_END:      [0]=status, [1]=produced, [2]=dropped, [3]=errors,
   *                     [4]=gaps, [5]=partials low16 | foreign producers high16
+  *
+  * ADAPTIVE_V1: [0]=adaptive_enabled, [1]=lifecycle, [2]=stage,
+  *               [3]=configured_step<<16 | effective_step,
+  *               [4]=effective_budget, [5]=transition/termination reason.
   *
   * MOVIE_GATE_REJECT: [0]=schema_version<<16 | origin, [1]=reason,
   *                     [2]=gate_mask, [3]=exclusion_mask, [4]=compact_state,

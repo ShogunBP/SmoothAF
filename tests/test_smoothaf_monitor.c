@@ -1902,7 +1902,12 @@ int main(void)
           "ACTIVE requires Enable");
     CHECK(smoothaf_vlog_af_can_command(&af, 1, 0),
           "ACTIVE permits command only when enabled");
+    smoothaf_vlog_af_set_post_move_settle(&af, 50);
     smoothaf_vlog_af_record_command(&af, 0);
+    CHECK(af.settle_until_ms == 50 && af.wait_ms == 50 &&
+          !smoothaf_vlog_af_result_due(&af, 49) &&
+          smoothaf_vlog_af_result_due(&af, 50),
+          "configured settle controls the post-command validity window");
     smoothaf_vlog_af_stop(&af);
     CHECK(!af.armed && af.state == SMOOTHAF_VLOG_AF_COMPLETE,
           "Stop ends an armed episode");
@@ -1911,8 +1916,24 @@ int main(void)
           "1000 ms interval");
     CHECK(smoothaf_monitor_interval_ms(SMOOTHAF_MONITOR_INTERVAL_DEFAULT) == 500,
           "500 ms default interval");
+    CHECK(smoothaf_monitor_interval_ms(SMOOTHAF_MONITOR_INTERVAL_100) == 100,
+          "historical 100 ms interval remains stable");
+    CHECK(smoothaf_monitor_interval_ms(SMOOTHAF_MONITOR_INTERVAL_75) == 75,
+          "75 ms interval");
+    CHECK(smoothaf_monitor_interval_ms(SMOOTHAF_MONITOR_INTERVAL_50) == 50,
+          "50 ms minimum interval");
     CHECK(smoothaf_monitor_normalize_interval(99) == SMOOTHAF_MONITOR_INTERVAL_DEFAULT,
           "invalid interval uses default");
+    CHECK(smoothaf_monitor_normalize_interval(SMOOTHAF_MONITOR_INTERVAL_1000) ==
+              SMOOTHAF_MONITOR_INTERVAL_1000,
+          "historical persisted index remains unchanged");
+    CHECK(smoothaf_post_move_settle_ms(SMOOTHAF_POST_MOVE_SETTLE_50) == 50 &&
+          smoothaf_post_move_settle_ms(SMOOTHAF_POST_MOVE_SETTLE_80) == 80 &&
+          smoothaf_post_move_settle_ms(SMOOTHAF_POST_MOVE_SETTLE_120) == 120,
+          "post-move settle choices");
+    CHECK(smoothaf_post_move_settle_normalize(99) ==
+              SMOOTHAF_POST_MOVE_SETTLE_DEFAULT,
+          "invalid settle uses historical default");
     CHECK(smoothaf_monitor_due(0, UINT32_MAX), "deadline wrap-around");
 
     smoothaf_monitor_init(&m, SMOOTHAF_MONITOR_METRIC_SAD,

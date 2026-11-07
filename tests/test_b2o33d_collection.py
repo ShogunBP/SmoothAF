@@ -174,10 +174,10 @@ class B2O33DCollectionTests(unittest.TestCase):
         self.assertEqual(report.pairing.incomplete[-1].status, BASE.PairStatus.AMBIGUOUS_PAIR)
         self.assertFalse(report.pairing.incomplete[-1].stable_metadata)
 
-    def test_event_25_is_not_silently_accepted_by_v1_contract(self):
+    def test_event_26_is_not_silently_accepted_by_v1_contract(self):
         token = bytes.fromhex("00112233445566778899aabbccddeeff")
         marker = BASE.LogRecord(
-            timestamp_ms=1, event_type=25, episode_id=0, sequence=1,
+            timestamp_ms=1, event_type=26, episode_id=0, sequence=1,
             payload=(0x101, 0x33221100, 0x77665544, 0xbbaa9988, 0xffeeddcc, 0),
         )
         data = BASE.serialize_record(marker)

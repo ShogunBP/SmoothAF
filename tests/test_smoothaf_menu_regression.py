@@ -214,7 +214,10 @@ def test_menu_shape_and_lifecycle():
     assert 'MODULE_CONFIG(smoothaf_fine_step)' in source
     assert 'MODULE_CONFIG(smoothaf_adaptive_stages)' in source
     assert 'Adaptive Stages' in source
+    assert 'Adaptive Budget' in source
+    assert 'CHOICES("8", "16")' in source
     assert 'smoothaf_stage_select' in implementation
+    assert 'smoothaf_stage_effective_budget' in stage_source
     assert 'HOLD' in stage_source and 'REACQUIRE' in stage_source
     assert 'MODULE_CONFIG(smoothaf_test_direction)' in source
     assert re.search(r"struct smoothaf_telemetry\s*\{", (ROOT / "src" / "smoothaf_diagnostics.h").read_text())

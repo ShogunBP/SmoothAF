@@ -416,6 +416,25 @@ bool smoothaf_persist_log_cancelled(struct smoothaf_persist_log_buffer *buf, uin
     return smoothaf_persist_log_record(buf, ts, SMOOTHAF_PERSIST_LOG_CANCELLED, episode_id, payload);
 }
 
+bool smoothaf_persist_log_adaptive_v1(
+    struct smoothaf_persist_log_buffer *buf, uint32_t ts,
+    uint16_t episode_id, uint8_t adaptive_enabled,
+    uint8_t lifecycle, uint8_t stage, uint8_t configured_step,
+    uint8_t effective_step, uint8_t budget, uint8_t reason)
+{
+    int32_t payload[SMOOTHAF_LOG_MAX_PAYLOAD] = {
+        (int32_t)adaptive_enabled,
+        (int32_t)lifecycle,
+        (int32_t)stage,
+        (int32_t)((uint32_t)configured_step << 16 | effective_step),
+        (int32_t)budget,
+        (int32_t)reason
+    };
+    return smoothaf_persist_log_record(buf, ts,
+                                       SMOOTHAF_PERSIST_LOG_ADAPTIVE_V1,
+                                       episode_id, payload);
+}
+
 bool smoothaf_persist_log_movie_gate_reject(
                               struct smoothaf_persist_log_buffer *buf, uint32_t ts,
                               uint8_t origin, uint8_t reason, uint32_t gates,
@@ -536,6 +555,7 @@ static const char *event_name(uint16_t type) {
         case SMOOTHAF_PERSIST_LOG_D1_CONTEXT_AUX:  return "D1_CONTEXT_AUX";
         case SMOOTHAF_PERSIST_LOG_MOVIE_GATE_REJECT: return "MOVIE_GATE_REJECT";
         case SMOOTHAF_PERSIST_LOG_OBS_SNAPSHOT_V1: return "OBS_SNAPSHOT_V1";
+        case SMOOTHAF_PERSIST_LOG_ADAPTIVE_V1: return "ADAPTIVE_V1";
         default:                            return "UNKNOWN";
     }
 }

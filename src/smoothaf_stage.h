@@ -22,11 +22,28 @@
 #define SMOOTHAF_STAGE_HOLD    3
 #define SMOOTHAF_STAGE_REACQUIRE 4
 
+/* Adaptive Stages convergence lifecycle.  This is deliberately separate from
+ * the movement stage above: CANDIDATE/HOLD are decisions about evidence, not
+ * physical steps, and therefore cannot accidentally reach lens_focus(). */
+#define SMOOTHAF_ADAPTIVE_SEARCHING  0
+#define SMOOTHAF_ADAPTIVE_CANDIDATE  1
+#define SMOOTHAF_ADAPTIVE_CONVERGED  2
+#define SMOOTHAF_ADAPTIVE_REACQUIRE  3
+
+#define SMOOTHAF_ADAPTIVE_CONFIRMATIONS_REQUIRED 2
+#define SMOOTHAF_ADAPTIVE_LOSS_OBSERVATIONS_REQUIRED 2
+
 /* The comparison harness keeps the selected 8-command budget explicit and
  * evaluates an alternate 16-command budget without changing production
  * controller defaults. */
 #define SMOOTHAF_STAGE_BUDGET_DEFAULT 8
 #define SMOOTHAF_STAGE_BUDGET_EXTENDED 16
+
+static inline int smoothaf_stage_effective_budget(int requested)
+{
+    return requested == SMOOTHAF_STAGE_BUDGET_EXTENDED
+         ? SMOOTHAF_STAGE_BUDGET_EXTENDED : SMOOTHAF_STAGE_BUDGET_DEFAULT;
+}
 
 static inline int smoothaf_stage_step_valid(int step)
 {

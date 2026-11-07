@@ -19,7 +19,7 @@ $ProjectRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $Dockerfile = Join-Path $ProjectRoot 'docker\Dockerfile'
 $Image = 'smoothaf-legacy-build:bookworm'
 $OutputRoot = Join-Path $ProjectRoot 'artifacts'
-$ModulePath = Join-Path $OutputRoot 'v0.8\smoothaf.mo'
+$ModulePath = Join-Path $OutputRoot 'versions\v0.8\smoothaf.mo'
 $ArmVerifyRoot = Join-Path $OutputRoot 'arm-verify'
 $ArmVerifyModulePath = Join-Path $ArmVerifyRoot 'smoothaf.mo'
 $ShortCommit = (& git -c core.autocrlf=true -C $ProjectRoot rev-parse --short=12 HEAD).Trim()
@@ -63,6 +63,37 @@ function Run-Docker([string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "Docker failed with exit code $LASTEXITCODE." }
 }
 
+function Invoke-ArtifactsValidation {
+    Require-Command 'python'
+    & python -B (Join-Path $ProjectRoot 'tools\validate_artifacts.py') --artifacts-root $OutputRoot --repo-root $ProjectRoot
+    if ($LASTEXITCODE -ne 0) { throw 'Artifacts policy validation failed.' }
+}
+
+function Write-ArtifactMetadata(
+    [string]$ArtifactPath,
+    [string]$BuildId,
+    [string]$Commit,
+    [string]$Target,
+    [string]$Obs,
+    [int]$Size,
+    [string]$Sha256,
+    [string]$Status
+) {
+    $metadataPath = Join-Path (Split-Path -Parent $ArtifactPath) 'ARTIFACT_METADATA.md'
+    Set-Content -LiteralPath $metadataPath -Encoding utf8 -Value @(
+        '# Artifact metadata',
+        '',
+        "- Build ID: $BuildId",
+        "- Commit: $Commit",
+        "- Target: $Target",
+        "- OBS: $Obs",
+        "- Size: $Size",
+        "- SHA-256: $Sha256",
+        "- Status: $Status"
+    )
+}
+
+Invoke-ArtifactsValidation
 Require-Command 'docker'
 & docker info --format '{{.ServerVersion}}' *> $null
 if ($LASTEXITCODE -ne 0) { throw 'Docker Desktop is not running.' }
@@ -120,6 +151,8 @@ if ($ArmVerify) {
         Copy-Item -LiteralPath $built -Destination $ArmVerifyModulePath -Force
         $bytes = [IO.File]::ReadAllBytes($ArmVerifyModulePath)
         $sha = ([BitConverter]::ToString(([Security.Cryptography.SHA256]::Create().ComputeHash($bytes))).Replace('-', '').ToLowerInvariant())
+        Write-ArtifactMetadata -ArtifactPath $ArmVerifyModulePath -BuildId $buildId -Commit $ShortCommit -Target 'Canon 600D / 600D.102' -Obs 'ON' -Size $bytes.Length -Sha256 $sha -Status 'ARM verification passed; physical execution not established; not a public release'
+        Invoke-ArtifactsValidation
         Write-Output "ARM_VERIFY_SIZE=$($bytes.Length)"
         Write-Output "ARM_VERIFY_SHA256=$sha"
         Write-Output "ARM_VERIFY_BUILD_ID=$buildId"
@@ -194,6 +227,7 @@ try {
     $bytes = [IO.File]::ReadAllBytes($ModulePath)
     $sha = ([BitConverter]::ToString(([Security.Cryptography.SHA256]::Create().ComputeHash($bytes))).Replace('-', '').ToLowerInvariant())
     $size = $bytes.Length
+    Write-ArtifactMetadata -ArtifactPath $ModulePath -BuildId $buildId -Commit $ShortCommit -Target 'Canon 600D / 600D.102' -Obs 'OFF' -Size $size -Sha256 $sha -Status 'Build completed; physical execution not established; not a public release'
     Write-Output "SIZE=$size"
     Write-Output "SHA256=$sha"
     Write-Output "BUILD_ID=$buildId"
@@ -228,6 +262,7 @@ try {
         Set-Content -LiteralPath (Join-Path $releaseDir 'SHA256.txt') -Value "$sha  smoothaf.mo" -Encoding ascii
         Write-Output "RELEASE=$releaseDir"
     }
+    Invoke-ArtifactsValidation
 }
 finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
