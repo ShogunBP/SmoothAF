@@ -42,6 +42,7 @@ int is_dir(const char *path);
 /* Simulated file system for host tests */
 static int sim_card_present = 1;
 static uint32_t sim_write_chunk = 0;
+static int sim_create_fail = 0;
 
 static void sim_make_log_dir(void) {
     (void)mkdir("ML", 0777);
@@ -53,7 +54,7 @@ static const char *sim_full_path(const char *name) {
 }
 
 FILE* FIO_CreateFile(const char* name) {
-    if (!sim_card_present || !name) return NULL;
+    if (!sim_card_present || !name || sim_create_fail) return NULL;
     sim_make_log_dir();
     return fopen(sim_full_path(name), "wb");
 }
@@ -95,6 +96,10 @@ void smoothaf_log_fio_set_simulated_write_chunk(uint32_t max_bytes) {
     sim_write_chunk = max_bytes;
 }
 
+void smoothaf_log_fio_set_simulated_create_failure(bool failed) {
+    sim_create_fail = failed ? 1 : 0;
+}
+
 bool smoothaf_log_fio_is_card_present(void) {
     return sim_card_present;
 }
@@ -110,6 +115,30 @@ bool smoothaf_log_fio_is_card_present(void) {
 /* ============================================================
  * FIO Backend Implementation
  * ============================================================ */
+
+static int fio_file_exists(const char *filename)
+{
+#ifdef SMOOTHAF_HOST_TEST
+    FILE *file;
+    if (!filename) return 0;
+    file = fopen(filename, "rb");
+    if (!file) return 0;
+    fclose(file);
+    return 1;
+#else
+    return filename && is_file(filename);
+#endif
+}
+
+static int fio_path_fits(const char *pattern, int maxlen)
+{
+    char probe[FIO_MAX_PATH_LENGTH];
+    int needed;
+    if (!pattern || maxlen <= 0) return 0;
+    needed = snprintf(probe, sizeof(probe), pattern,
+                      SMOOTHAF_LOG_FIO_MAX_FILES - 1);
+    return needed >= 0 && needed < maxlen && needed < (int)sizeof(probe);
+}
 
 static uint32_t fio_retry_signature(const char *data, uint32_t len)
 {
@@ -185,7 +214,9 @@ static void fio_apply_enabled(struct smoothaf_log_fio_backend *fio, bool enabled
     if (!fio) return;
 
     if (enabled && !fio->enabled) {
-        /* Enabling: reset file index for new session */
+        /* A transition starts a new logical session.  The first file is opened
+         * by the consumer immediately below, so session boundaries are visible
+         * even before the first event is published. */
         fio->file_index = 0;
         fio->total_files_written = 0;
         fio->current_file_size = 0;
@@ -198,8 +229,11 @@ static void fio_apply_enabled(struct smoothaf_log_fio_backend *fio, bool enabled
         fio->retry_signature = 0;
         fio->retry_len = 0;
         fio->retry_offset = 0;
+        /* A fresh OFF -> ON transition is the explicit recovery operation for
+         * a terminal MAX_FILES_REACHED session. */
+        fio->last_error = 0;
     } else if (!enabled && fio->enabled) {
-        /* Disabling: close any open file */
+        /* Disabling is applied only after the consumer has drained the ring. */
         if (fio->current_file) {
             FIO_CloseFile(fio->current_file);
             fio->close_count++;
@@ -243,9 +277,9 @@ void smoothaf_log_fio_request_close(struct smoothaf_log_fio_backend *fio) {
     if (fio) fio->close_pending = true;
 }
 
-/* Get next available filename using ML's get_numbered_file_name */
+/* Get the next available filename without relying on the Legacy helper */
 int smoothaf_log_fio_get_next_filename(struct smoothaf_log_fio_backend *fio, char *out, int maxlen) {
-    if (!fio || !out) return -1;
+    if (!fio || !out || maxlen <= 0) return -1;
 
     /* Probe the same directory in which files are created. Use the ML helper
      * so existing SMTH000.LOG..SMTH008.LOG files are never overwritten. */
@@ -256,19 +290,27 @@ int smoothaf_log_fio_get_next_filename(struct smoothaf_log_fio_backend *fio, cha
     memcpy(pattern, SMOOTHAF_LOG_FIO_DIR, dir_len);
     pattern[dir_len] = '/';
     memcpy(pattern + dir_len + 1, SMOOTHAF_LOG_FIO_PATTERN, pattern_len + 1);
+    if (!fio_path_fits(pattern, maxlen)) return -1;
 
-    int result = get_numbered_file_name(pattern,
-                                         (int)fio->max_files - 1,
-                                         out, maxlen);
-    if (result >= 0) {
-        fio->file_index = (uint32_t)result;
+    /* Do not rely on Legacy's zero-byte-file exception: a session file is
+     * reserved before its first record, and every historical file is sacred. */
+    if (fio->max_files == 0 || fio->max_files > SMOOTHAF_LOG_FIO_MAX_FILES)
+        return -1;
+    for (int index = 0; index < (int)fio->max_files; ++index) {
+        snprintf(out, maxlen, pattern, index);
+        if (!fio_file_exists(out)) {
+            fio->file_index = (uint32_t)index;
+            return index;
+        }
     }
-    return result;
+    snprintf(out, maxlen, pattern, 0);
+    return -1;
 }
 
 /* Open new log file, creating directory if needed */
 FILE *smoothaf_log_fio_open_file(struct smoothaf_log_fio_backend *fio) {
     if (!fio || !fio->enabled) return NULL;
+    if (fio->last_error == -2) return NULL; /* terminal until OFF -> ON */
 
     /* Check card presence */
     if (!smoothaf_log_fio_is_card_present()) {
@@ -433,11 +475,23 @@ bool smoothaf_log_fio_service(struct smoothaf_log_fio_backend *fio,
         bool requested = fio->requested_enabled;
         uint32_t requested_size = fio->requested_max_file_size_bytes;
         uint32_t requested_files = fio->requested_max_files;
-        fio->config_pending = false;
-        if (requested_size > 0) fio->max_file_size_bytes = requested_size;
-        if (requested_files > 0 && requested_files <= SMOOTHAF_LOG_FIO_MAX_FILES)
-            fio->max_files = requested_files;
-        fio_apply_enabled(fio, requested);
+        bool drain_before_disable = !requested && fio->enabled &&
+            (fio->retry_pending || !smoothaf_persist_log_is_empty(buf) ||
+             buf->consumer_pending);
+        if (drain_before_disable && fio->last_error != -2) {
+            /* Keep the effective backend alive until accepted records and a
+             * reserved batch are durable.  A disable request is not allowed
+             * to strand the first session records in RAM. */
+            fio->flush_pending = true;
+        } else {
+            fio->config_pending = false;
+            if (requested_size > 0) fio->max_file_size_bytes = requested_size;
+            if (requested_files > 0 && requested_files <= SMOOTHAF_LOG_FIO_MAX_FILES)
+                fio->max_files = requested_files;
+            fio_apply_enabled(fio, requested);
+            if (requested && fio->enabled && !fio->current_file)
+                fio->current_file = smoothaf_log_fio_open_file(fio);
+        }
         /* A publisher may have changed the request while it was being
          * applied. Do not acknowledge that newer request accidentally. */
         if (fio->requested_enabled != requested ||
@@ -451,6 +505,22 @@ bool smoothaf_log_fio_service(struct smoothaf_log_fio_backend *fio,
         fio->close_pending = false;
         fio->flush_pending = false;
         return work_done;
+    }
+
+    /* MAX_FILES_REACHED is terminal for this effective session.  Do not spin
+     * on the same allocation failure; an explicit OFF -> ON transition clears
+     * the result and starts a new allocation attempt. */
+    if (fio->last_error == -2 && !fio->config_pending)
+        return work_done;
+
+    /* A disable request may be pending while this pass drains the final
+     * accepted records.  Only apply it once the reservation is empty. */
+    if (fio->config_pending && !fio->requested_enabled &&
+        smoothaf_persist_log_is_empty(buf) && !buf->consumer_pending &&
+        !fio->retry_pending) {
+        fio->config_pending = false;
+        fio_apply_enabled(fio, false);
+        return true;
     }
 
     /* Consume and flush one bounded batch. A failed flush leaves the current

@@ -457,6 +457,7 @@ void smoothaf_persist_log_reset_dropped(struct smoothaf_persist_log_buffer *buf)
 uint32_t smoothaf_persist_log_get_fill(const struct smoothaf_persist_log_buffer *buf);
 uint32_t smoothaf_persist_log_get_published(const struct smoothaf_persist_log_buffer *buf);
 uint32_t smoothaf_persist_log_get_flushed(const struct smoothaf_persist_log_buffer *buf);
+bool smoothaf_persist_log_consumer_pending(const struct smoothaf_persist_log_buffer *buf);
 
 /* Check if buffer is empty/full */
 bool smoothaf_persist_log_is_empty(const struct smoothaf_persist_log_buffer *buf);

@@ -7,6 +7,12 @@
 static int failures;
 #define CHECK(c, m) do { if (!(c)) { printf("FAIL: %s\n", m); failures++; } } while (0)
 
+static void adaptive_result(struct smoothaf_vlog_af *af, int score, uint32_t now)
+{
+    smoothaf_vlog_af_record_result(af, score, now);
+    smoothaf_episode_record_adaptive_result(af, score);
+}
+
 struct sim_trace
 {
     uint32_t at_ms;
@@ -418,8 +424,7 @@ static void test_adaptive_score_ownership(void)
     smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 100);
     af.state = SMOOTHAF_VLOG_AF_PROBING;
     smoothaf_episode_configure_adaptive(&af, 1, 1, 1, 1, 3, 2, 1, 3, 8);
-    smoothaf_episode_record_adaptive_result(&af, 130);
-    smoothaf_vlog_af_record_result(&af, 130, 100);
+    adaptive_result(&af, 130, 100);
     CHECK(af.score_delta == 30 && af.best == 130 &&
           af.episode_result == SMOOTHAF_VLOG_AF_RESULT_IMPROVED,
           "adaptive history does not consume the canonical score delta");
@@ -453,17 +458,17 @@ static void test_adaptive_stage_command_selection(void)
                                        1, 3, &direction, &step) && step == 3,
           "adaptive acquisition starts with the configured EXTREME step");
     smoothaf_episode_commit_move(&af, direction, step, 100);
-    smoothaf_episode_prepare_score(&af, 120, 220);
+    adaptive_result(&af, 120, 220);
     CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
                                        1, 3, &direction, &step) && step == 2,
           "adaptive progression selects MEDIUM after the first response");
     smoothaf_episode_commit_move(&af, direction, step, 300);
-    smoothaf_episode_prepare_score(&af, 140, 420);
+    adaptive_result(&af, 140, 420);
     CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
                                        1, 3, &direction, &step) && step == 2,
           "adaptive acquisition holds MEDIUM through the transition");
     smoothaf_episode_commit_move(&af, direction, step, 500);
-    smoothaf_episode_prepare_score(&af, 150, 620);
+    adaptive_result(&af, 150, 620);
     CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
                                        1, 3, &direction, &step) && step == 1,
           "adaptive progression selects FINE after acquisition history");
@@ -528,8 +533,8 @@ static void test_adaptive_stage_steps_are_independent(void)
     smoothaf_episode_commit_move(&vlog_step_one, direction_one, step_one, 100);
     smoothaf_episode_commit_move(&vlog_step_three, direction_three, step_three,
                                  100);
-    smoothaf_episode_prepare_score(&vlog_step_one, 1100, 220);
-    smoothaf_episode_prepare_score(&vlog_step_three, 1100, 220);
+    adaptive_result(&vlog_step_one, 1100, 220);
+    adaptive_result(&vlog_step_three, 1100, 220);
     CHECK(smoothaf_episode_next_command(&vlog_step_one,
                                         SMOOTHAF_VLOG_DIRECTION_A, 1, 1,
                                         &direction_one, &step_one) == 1 &&
@@ -541,8 +546,8 @@ static void test_adaptive_stage_steps_are_independent(void)
     smoothaf_episode_commit_move(&vlog_step_one, direction_one, step_one, 300);
     smoothaf_episode_commit_move(&vlog_step_three, direction_three, step_three,
                                  300);
-    smoothaf_episode_prepare_score(&vlog_step_one, 1200, 420);
-    smoothaf_episode_prepare_score(&vlog_step_three, 1200, 420);
+    adaptive_result(&vlog_step_one, 1200, 420);
+    adaptive_result(&vlog_step_three, 1200, 420);
     CHECK(smoothaf_episode_next_command(&vlog_step_one,
                                         SMOOTHAF_VLOG_DIRECTION_A, 1, 1,
                                         &direction_one, &step_one) == 1 &&
@@ -554,8 +559,8 @@ static void test_adaptive_stage_steps_are_independent(void)
     smoothaf_episode_commit_move(&vlog_step_one, direction_one, step_one, 500);
     smoothaf_episode_commit_move(&vlog_step_three, direction_three, step_three,
                                  500);
-    smoothaf_episode_prepare_score(&vlog_step_one, 1300, 620);
-    smoothaf_episode_prepare_score(&vlog_step_three, 1300, 620);
+    adaptive_result(&vlog_step_one, 1300, 620);
+    adaptive_result(&vlog_step_three, 1300, 620);
     CHECK(smoothaf_episode_next_command(&vlog_step_one,
                                         SMOOTHAF_VLOG_DIRECTION_A, 1, 1,
                                         &direction_one, &step_one) == 1 &&
@@ -629,9 +634,8 @@ static void test_adaptive_budget_trace(void)
              * episode alive until the selected budget, while cooldown advance
              * models the normal monitor pass between accepted commands. */
             score += 100;
-            smoothaf_vlog_af_record_result(&af, score,
-                                           220u + (uint32_t)commands * 200u);
-            smoothaf_episode_record_adaptive_result(&af, score);
+            adaptive_result(&af, score,
+                           220u + (uint32_t)commands * 200u);
             smoothaf_vlog_af_advance_cooldown(
                 &af, 220u + (uint32_t)commands * 200u);
         }
@@ -666,8 +670,7 @@ static void test_adaptive_hunting_trace(void)
                                         1, 3, &direction, &step) == 1,
           "hunting trace starts with a physical command");
     smoothaf_episode_commit_move(&af, direction, step, 100);
-    smoothaf_vlog_af_record_result(&af, 1100, 220);
-    smoothaf_episode_record_adaptive_result(&af, 1100);
+    adaptive_result(&af, 1100, 220);
     smoothaf_vlog_af_advance_cooldown(&af, 1220);
     CHECK(af.reversals == 0 && af.direction == 1,
           "improvement does not reverse the search direction");
@@ -676,8 +679,7 @@ static void test_adaptive_hunting_trace(void)
                                         1, 3, &direction, &step) == 1,
           "hunting trace continues after peak approach");
     smoothaf_episode_commit_move(&af, direction, step, 1300);
-    smoothaf_vlog_af_record_result(&af, 900, 1420);
-    smoothaf_episode_record_adaptive_result(&af, 900);
+    adaptive_result(&af, 900, 1420);
     CHECK(af.episode_result == SMOOTHAF_VLOG_AF_RESULT_WORSE &&
           af.reversals == 1 && af.direction == -1,
           "a post-peak deterioration causes one bounded reversal");
@@ -694,8 +696,7 @@ static void test_adaptive_hunting_trace(void)
                                         1, 3, &direction, &step) == 1,
           "hunting trace permits the bounded reversal command");
     smoothaf_episode_commit_move(&af, direction, step, 1500);
-    smoothaf_vlog_af_record_result(&af, 800, 1620);
-    smoothaf_episode_record_adaptive_result(&af, 800);
+    adaptive_result(&af, 800, 1620);
     CHECK(!af.armed && af.state == SMOOTHAF_VLOG_AF_COMPLETE,
           "persistent deterioration terminates instead of hunting forever");
     CHECK(af.commands == 3 && af.reversals == SMOOTHAF_VLOG_AF_MAX_REVERSALS,
@@ -728,14 +729,12 @@ static void test_adaptive_convergence_hold_and_reacquire(void)
                                         1, 3, &direction, &step) == 1,
           "adaptive convergence starts with a movement");
     smoothaf_episode_commit_move(&af, direction, step, 100);
-    smoothaf_vlog_af_record_result(&af, 1100, 220);
-    smoothaf_episode_record_adaptive_result(&af, 1100);
+    adaptive_result(&af, 1100, 220);
     CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
                                         1, 3, &direction, &step) == 1,
           "adaptive search takes a bounded refinement sample");
     smoothaf_episode_commit_move(&af, direction, step, 300);
-    smoothaf_vlog_af_record_result(&af, 1095, 420);
-    smoothaf_episode_record_adaptive_result(&af, 1095);
+    adaptive_result(&af, 1095, 420);
     CHECK(af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CANDIDATE,
           "a meaningful local peak enters CANDIDATE");
     CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,

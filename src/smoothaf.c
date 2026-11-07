@@ -174,7 +174,7 @@ static CONFIG_INT("smoothaf.d1_cadence_ms", smoothaf_d1_cadence_ms, 100);
 static CONFIG_INT("smoothaf.logger_enabled", smoothaf_logger_enabled, 0);
 static CONFIG_INT("smoothaf.logger_fio_enabled", smoothaf_logger_fio_enabled, 0);
 static CONFIG_INT("smoothaf.logger_max_file_kb", smoothaf_logger_max_file_kb, 256);
-static CONFIG_INT("smoothaf.logger_max_files", smoothaf_logger_max_files, 9);
+static CONFIG_INT("smoothaf.logger_max_files", smoothaf_logger_max_files, SMOOTHAF_LOG_FIO_MAX_FILES);
 
 /* Deliberately volatile and default-off: authorization never arms an episode. */
 static int smoothaf_enabled;
@@ -1302,7 +1302,11 @@ static int smoothaf_vlog_probe_step(void)
 
 static int smoothaf_vlog_adaptive_enabled(void)
 {
-    return smoothaf_adaptive_stages ? 1 : 0;
+    /* Adaptive Stages is an integration feature of Current Vlog.  Keep the
+     * menu flag visible for all algorithms, but never advertise or configure
+     * stages for Legacy HC/Adaptive HC/Normal AF. */
+    return smoothaf_adaptive_stages &&
+           smoothaf_vlog_algorithm_active == SMOOTHAF_ALGORITHM_CURRENT_VLOG;
 }
 
 static int smoothaf_vlog_adaptive_budget(void)
@@ -1429,11 +1433,9 @@ static int smoothaf_measure_block_reason(int allow_movie_diagnostic)
     if (!lv) return SMOOTHAF_BLOCK_NO_LV;
     if (movie_dry_run || movie_active || movie_diagnostic)
     {
-        if (is_manual_focus()) return SMOOTHAF_BLOCK_MANUAL_FOCUS;
-        if (is_continuous_af()) return SMOOTHAF_BLOCK_CONTINUOUS_AF;
-        if (is_follow_focus_active()) return SMOOTHAF_BLOCK_FOLLOW_FOCUS;
-        if (is_rack_focus_enabled()) return SMOOTHAF_BLOCK_RACK_FOCUS;
-        if (is_focus_stack_enabled()) return SMOOTHAF_BLOCK_FOCUS_STACK;
+        /* Measurement is stationary: AF/MF selector state cannot invalidate
+         * a valid VRAM read.  Physical movement applies these exclusions in
+         * smoothaf_block_reason()/the lens-call gate below. */
         return SMOOTHAF_BLOCK_NONE;
     }
     if (is_movie_mode()) return SMOOTHAF_BLOCK_MOVIE;
@@ -4159,8 +4161,8 @@ static int smoothaf_d1_runtime_block_reason(void)
     if (smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS ||
         smoothaf_vlog_af.continuous_armed)
         return SMOOTHAF_BLOCK_BUSY;
-    if (is_manual_focus()) return SMOOTHAF_BLOCK_MANUAL_FOCUS;
-    if (is_continuous_af()) return SMOOTHAF_BLOCK_CONTINUOUS_AF;
+    /* D1 is stationary.  MF/CAF are movement exclusions, not image-read
+     * exclusions; retain only the competing-controller and frame/mode checks. */
     if (is_follow_focus_active()) return SMOOTHAF_BLOCK_FOLLOW_FOCUS;
     if (is_rack_focus_enabled()) return SMOOTHAF_BLOCK_RACK_FOCUS;
     if (is_focus_stack_enabled()) return SMOOTHAF_BLOCK_FOCUS_STACK;
@@ -4552,7 +4554,9 @@ static MENU_UPDATE_FUNC(smoothaf_vlog_algorithm_update)
 static MENU_UPDATE_FUNC(smoothaf_vlog_recovery_update)
 {
     MENU_SET_VALUE("%s", smoothaf_far_focus_recovery ? "ON" : "OFF");
-    MENU_SET_HELP("phase=%s result=%s cmd=%d best=%d pos=%d moves=%d",
+    MENU_SET_HELP("Current Vlog only; active=%s phase=%s result=%s cmd=%d best=%d pos=%d moves=%d",
+                  smoothaf_vlog_algorithm_active == SMOOTHAF_ALGORITHM_CURRENT_VLOG
+                      ? "YES" : "NO",
                   smoothaf_recovery_phase_name(smoothaf_vlog_af.recovery.phase),
                   smoothaf_recovery_result_name(smoothaf_vlog_af.recovery.result),
                   smoothaf_vlog_af.recovery.commands,
@@ -5227,23 +5231,28 @@ static MENU_UPDATE_FUNC(smoothaf_runtime_task_state_update)
 
 static MENU_UPDATE_FUNC(smoothaf_runtime_logger_update)
 {
+    const char *task_state = smoothaf_fio_task_running
+                           ? (smoothaf_fio_shutdown_requested ? "STOPPING" : "RUNNING")
+                           : (smoothaf_runtime_fio_failed ? "FAILED" :
+                              smoothaf_fio_task_starting ? "STARTING" :
+                              smoothaf_fio_shutdown_requested ? "STOPPED" :
+                              "INACTIVE");
     MENU_SET_VALUE("L=%s F=%s%s E=%s P=%s T=%s",
                    smoothaf_logger_enabled ? "ON" : "OFF",
                    smoothaf_logger_fio_enabled ? "ON" : "OFF",
                    smoothaf_runtime_fio_failed ? "!" : "",
                    smoothaf_log_fio_is_enabled(&smoothaf_persist_fio) ? "ON" : "OFF",
                    smoothaf_persist_fio.config_pending ? "YES" : "NO",
-                   smoothaf_fio_task_running ? "RUN" :
-                   (smoothaf_fio_task_created && !smoothaf_fio_task_exited ? "START" :
-                    (smoothaf_runtime_fio_failed ? "FAIL" :
-                     (smoothaf_fio_task_exited ? "EXIT" : "STOP"))));
-    MENU_SET_HELP("path=%s file=%s idx=%d files=%d max=%d last=%d task=0x%08x exit=%d drain=%d C=%s/%s %d/%d pub=%d fl=%d fill=%d open=%d bytes=%d err=%d part=%d",
+                   task_state);
+    MENU_SET_HELP("path=%s file=%s idx=%d files=%d/%d exhaustions=%d err=%s(%d) task=0x%08x exit=%d drain=%d C=%s/%s %d/%d pub=%d fl=%d fill=%d ring=%s batch=%s retry=%s open=%d bytes=%d errcnt=%d part=%d",
                   SMOOTHAF_LOG_FIO_DIR,
                   smoothaf_persist_fio.current_filename[0]
                       ? smoothaf_persist_fio.current_filename : "(none)",
                   (int)smoothaf_persist_fio.file_index,
                   (int)smoothaf_persist_fio.total_files_written,
+                  (int)smoothaf_persist_fio.max_files,
                   (int)smoothaf_persist_fio.max_files_reached,
+                  smoothaf_log_fio_error_name(smoothaf_persist_fio.last_error),
                   (int)smoothaf_persist_fio.last_error,
                   (unsigned)smoothaf_runtime_fio_task_handle,
                   (int)smoothaf_fio_task_exited,
@@ -5255,6 +5264,9 @@ static MENU_UPDATE_FUNC(smoothaf_runtime_logger_update)
                   (int)smoothaf_persist_log_get_published(&smoothaf_persist_log),
                   (int)smoothaf_persist_log_get_flushed(&smoothaf_persist_log),
                   (int)smoothaf_persist_log_get_fill(&smoothaf_persist_log),
+                  smoothaf_persist_log_is_empty(&smoothaf_persist_log) ? "NO" : "YES",
+                  smoothaf_persist_log_consumer_pending(&smoothaf_persist_log) ? "YES" : "NO",
+                  smoothaf_log_fio_retry_pending(&smoothaf_persist_fio) ? "YES" : "NO",
                   (int)smoothaf_persist_fio.file_open_attempts,
                   (int)smoothaf_persist_fio.bytes_written,
                   (int)smoothaf_persist_fio.write_errors,
@@ -5631,8 +5643,8 @@ static struct menu_entry smoothaf_menu[] =
           .help = "Enable file I/O backend for persistent SD logging (requires Persistent Logger ON)." },
         { .name = "Logger Max File KB", .priv = &smoothaf_logger_max_file_kb, .min = 64, .max = 1024,
           .unit = UNIT_DEC, .help = "Maximum KB per log file before rotation." },
-        { .name = "Logger Max Files", .priv = &smoothaf_logger_max_files, .min = 1, .max = 9,
-          .help = "Maximum number of rotated log files (SMTH000.LOG..SMTH008.LOG)." },
+        { .name = "Logger Max Files", .priv = &smoothaf_logger_max_files, .min = 1, .max = SMOOTHAF_LOG_FIO_MAX_FILES,
+          .help = "Maximum number of preserved log files (SMTH000.LOG..SMTH999.LOG)." },
         { .name = "Logger Fill Level", .update = smoothaf_logger_fill_update,
           .help = "Current RAM ring buffer fill (0..255)." },
         { .name = "Logger Dropped", .update = smoothaf_logger_dropped_update,
@@ -5642,7 +5654,7 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "Logger FIO Partials", .update = smoothaf_logger_fio_partials_update,
           .help = "Partial FIO writes (buffer full during write)." },
         { .name = "Logger FIO Files", .update = smoothaf_logger_fio_files_update,
-          .help = "Times file rotation triggered (size limit reached)." },
+          .help = "Number of files created in the current FIO session." },
         { .name = "Log Page", .update = smoothaf_diag_page_update,
           .help = "EP/event page in the fixed RAM snapshot." },
         { .name = "Log Entry", .update = smoothaf_diag_entry_update,

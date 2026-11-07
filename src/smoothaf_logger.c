@@ -856,6 +856,10 @@ uint32_t smoothaf_persist_log_get_flushed(const struct smoothaf_persist_log_buff
     return buf ? buf->flushed_count : 0;
 }
 
+bool smoothaf_persist_log_consumer_pending(const struct smoothaf_persist_log_buffer *buf) {
+    return buf ? buf->consumer_pending : false;
+}
+
 uint32_t smoothaf_persist_log_get_contention(const struct smoothaf_persist_log_buffer *buf) {
     return buf ? buf->producer_contention_count : 0;
 }

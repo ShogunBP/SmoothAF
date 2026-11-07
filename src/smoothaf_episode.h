@@ -24,6 +24,8 @@ static inline void smoothaf_episode_configure_adaptive(
     af->adaptive_requested_initial_step = extreme_step;
     af->adaptive_requested_medium_step = medium_step;
     af->adaptive_requested_fine_step = fine_step;
+    af->episode_step = smoothaf_stage_effective_step(
+        legacy_step, SMOOTHAF_STAGE_MEDIUM_CANDIDATE);
     /* Extreme travel is logical distance; its physical chunks remain legal
      * step 1..3.  Medium/Fine retain their independent physical settings.
      * Vlog Step is not an Adaptive Stages fallback when the feature is ON. */
@@ -91,6 +93,7 @@ static inline void smoothaf_episode_controller_init(
     if (af->controller_initialized) return;
     af->controller_initialized = 1;
     af->controller_step = step;
+    af->episode_step = step;
     af->command_step = step;
     if (algorithm == SMOOTHAF_ALGORITHM_LEGACY_HC)
     {
@@ -237,6 +240,9 @@ static inline int smoothaf_episode_next_command(
 {
     int algorithm = af->algorithm;
     int adaptive_step;
+    int effective_controller_step = af->adaptive_enabled &&
+                                    smoothaf_stage_step_valid(af->episode_step)
+                                  ? af->episode_step : controller_step;
     /* Candidate confirmation and confirmed HOLD are stationary observations.
      * Keep this before stage selection so a passive lifecycle cannot be turned
      * into a movement by a stale trend or texture flag. */
@@ -258,7 +264,7 @@ static inline int smoothaf_episode_next_command(
         adaptive_step = smoothaf_stage_configured_step(
             af->adaptive_stage, af->adaptive_initial_step,
             af->adaptive_medium_step, af->adaptive_fine_step,
-            controller_step);
+            effective_controller_step);
         if (adaptive_step > 0)
         {
             if (af->adaptive_stage == SMOOTHAF_STAGE_EXTREME &&
@@ -281,13 +287,13 @@ static inline int smoothaf_episode_next_command(
         smoothaf_vlog_af_auto_needs_move(af, direction_setting, probe_step,
                                          direction, step))
         return 1;
-    smoothaf_episode_controller_init(af, controller_step);
+    smoothaf_episode_controller_init(af, effective_controller_step);
     if (algorithm == SMOOTHAF_ALGORITHM_LEGACY_HC)
     {
         if (!af->controller_pending) return 0;
         af->controller_pending = 0;
         if (direction) *direction = af->legacy_controller.dir;
-        if (step) *step = controller_step;
+        if (step) *step = effective_controller_step;
         return 1;
     }
     if (algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC)
@@ -303,7 +309,7 @@ static inline int smoothaf_episode_next_command(
                                             direction, step);
     }
     if (direction) *direction = af->direction;
-    if (step) *step = controller_step;
+    if (step) *step = effective_controller_step;
     return 1;
 }
 
@@ -340,8 +346,9 @@ static inline void smoothaf_episode_prepare_score(
         af->best = score;
         af->best_position = af->current_position;
     }
-    if (af->adaptive_enabled && af->adaptive_movements != INT32_MAX)
-        af->adaptive_movements++;
+    /* Adaptive movement history is owned by the result path.  This helper is
+     * also used by AUTO and non-adaptive controllers, so it must not count a
+     * result that the production Current Vlog path will record separately. */
     af->state = SMOOTHAF_VLOG_AF_PROBING;
 }
 

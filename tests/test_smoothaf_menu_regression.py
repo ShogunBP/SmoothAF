@@ -163,7 +163,8 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_movie_start_pending' in source
     assert 'smoothaf_movie_active_experimental' not in source
     build_script = (ROOT / 'build-smoothaf.ps1').read_text(encoding='utf-8')
-    assert 'b2-o9-' in build_script
+    assert 'b2-o10-' in build_script
+    assert 'b2-o9-' not in build_script
     assert 'b2-o8-' not in build_script
     assert 'smoothaf_build_info_update' in source
     assert 'smoothaf_cancel_pending_measure(' in source
@@ -190,7 +191,7 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_test_step = config_var_was_changed(&smoothaf_step)' in source
     assert 'smoothaf_vlog_step = config_var_was_changed(&smoothaf_step)' in source
     assert 'MENU_SET_VALUE("%s", smoothaf_far_focus_recovery ? "ON" : "OFF")' in source
-    assert 'MENU_SET_HELP("phase=%s result=%s cmd=%d best=%d pos=%d moves=%d"' in source
+    assert 'MENU_SET_HELP("Current Vlog only; active=%s phase=%s result=%s cmd=%d best=%d pos=%d moves=%d"' in source
     assert 'smoothaf_measure_with_metric(smoothaf_test_metric' in source
     assert 'smoothaf_measure_with_metric(smoothaf_vlog_metric' in source
     assert 'smoothaf_move_with_step(dir, smoothaf_test_step)' in source

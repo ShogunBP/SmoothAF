@@ -407,6 +407,10 @@ struct smoothaf_vlog_af
     int algorithm;
     int controller_initialized;
     int controller_step;
+    /* Vlog Step is captured when an episode is configured.  Menu edits are
+     * therefore safe-boundary changes and cannot rewrite a command already
+     * authorized by the current episode. */
+    int episode_step;
     int command_step;
     int controller_action;
     int controller_pending;
@@ -1132,6 +1136,7 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->algorithm = SMOOTHAF_ALGORITHM_CURRENT_VLOG;
     af->controller_initialized = 0;
     af->controller_step = 1;
+    af->episode_step = 0;
     af->command_step = 1;
     af->controller_action = 0;
     af->controller_pending = 0;
@@ -1343,6 +1348,7 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->controller_action = 0;
     af->controller_pending = 0;
     af->controller_step = 1;
+    af->episode_step = 0;
     af->command_step = 1;
     af->auto_probe_done = 0;
     af->auto_probe_result = SMOOTHAF_AUTO_INVALID;
