@@ -22,6 +22,7 @@ $OutputRoot = Join-Path $ProjectRoot 'artifacts'
 $ModulePath = Join-Path $OutputRoot 'versions\v0.8\smoothaf.mo'
 $ArmVerifyRoot = Join-Path $OutputRoot 'arm-verify'
 $ArmVerifyModulePath = Join-Path $ArmVerifyRoot 'smoothaf.mo'
+$ExperimentalRoot = Join-Path $OutputRoot 'experimental'
 $ShortCommit = (& git -c core.autocrlf=true -C $ProjectRoot rev-parse --short=12 HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($ShortCommit)) { throw 'Unable to determine source commit for Build ID.' }
 $Dirty = (& git -c core.autocrlf=true -C $ProjectRoot status --porcelain)
@@ -147,15 +148,22 @@ if ($ArmVerify) {
         Run-Docker @('run', '--rm', '--mount', $mount, '--workdir', '/src/legacy/modules/smoothaf', $Image, 'sh', '-c', 'make clean all PYTHON=python3 V=1 CFLAG_USER=-DSMOOTHAF_OBSERVABILITY_ENABLED=1')
         $built = Join-Path $integration 'smoothaf.mo'
         if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw 'ARM verification completed without producing smoothaf.mo.' }
-        New-Item -ItemType Directory -Path $ArmVerifyRoot -Force | Out-Null
-        Copy-Item -LiteralPath $built -Destination $ArmVerifyModulePath -Force
-        $bytes = [IO.File]::ReadAllBytes($ArmVerifyModulePath)
+        New-Item -ItemType Directory -Path $ExperimentalRoot -Force | Out-Null
+        $experimentalRoot = Join-Path $ExperimentalRoot ("b2-o8-" + $ShortCommit + "-obs-on")
+        if (Test-Path -LiteralPath $experimentalRoot) {
+            throw "Refusing to overwrite existing experimental artifact: $experimentalRoot"
+        }
+        New-Item -ItemType Directory -Path $experimentalRoot -Force | Out-Null
+        $experimentalModulePath = Join-Path $experimentalRoot 'smoothaf.mo'
+        Copy-Item -LiteralPath $built -Destination $experimentalModulePath
+        $bytes = [IO.File]::ReadAllBytes($experimentalModulePath)
         $sha = ([BitConverter]::ToString(([Security.Cryptography.SHA256]::Create().ComputeHash($bytes))).Replace('-', '').ToLowerInvariant())
-        Write-ArtifactMetadata -ArtifactPath $ArmVerifyModulePath -BuildId $buildId -Commit $ShortCommit -Target 'Canon 600D / 600D.102' -Obs 'ON' -Size $bytes.Length -Sha256 $sha -Status 'ARM verification passed; physical execution not established; not a public release'
+        Write-ArtifactMetadata -ArtifactPath $experimentalModulePath -BuildId $buildId -Commit $ShortCommit -Target 'Canon 600D / 600D.102' -Obs 'ON' -Size $bytes.Length -Sha256 $sha -Status 'ARM experimental build; physical execution not established; not a public release'
         Invoke-ArtifactsValidation
         Write-Output "ARM_VERIFY_SIZE=$($bytes.Length)"
         Write-Output "ARM_VERIFY_SHA256=$sha"
         Write-Output "ARM_VERIFY_BUILD_ID=$buildId"
+        Write-Output "ARM_EXPERIMENTAL_PATH=$experimentalModulePath"
         Write-Output 'ARM_VERIFY=PASS'
     }
     finally {
