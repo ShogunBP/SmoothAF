@@ -201,7 +201,7 @@ Create time-budget simulations in `tests/benchmark_smoothaf.c` covering:
 | AUTO + Legacy HC, 8 cmds | 400 ms | 120 ms | 2 | OFF | **FAIL (timeout)** |
 | AUTO + Legacy HC, 8 cmds | 400 ms | 100 ms | 0 | ON (CURRENT_VLOG) | PASS (recovery adds cmds) |
 | STOP during search | 400 ms | 100 ms | 0 | OFF | CANCELLED |
-| PANIC during search | 400 ms | 100 ms | 0 | OFF | CANCELLED |
+| STOP during search | 400 ms | 100 ms | 0 | OFF | CANCELLED |
 | Measure failure + retry | 400 ms | 100 ms | 0 | OFF | UNCERTAIN/RETRY |
 | Best pos ≠ final pos at timeout | 500 ms | 120 ms | 2 | OFF | TIMEOUT, best≠current |
 
@@ -279,7 +279,7 @@ static inline int smoothaf_vlog_af_timeout_due(...) {
 | `test_auto_probe_only_timeout` | 4 AUTO cmds, slow lens | No timeout (separate budget if Option C) |
 | `test_recovery_not_triggered_legacy_hc` | Legacy HC + recovery ON | Recovery never starts |
 | `test_monitor_overrun_accumulation` | 2+ overruns @ 120 ms interval | Timeout detected correctly |
-| `test_stop_panic_during_episode` | STOP/PANIC at cmd 3 | `CANCELLED`, no timeout |
+| `test_stop_during_episode` | STOP at cmd 3 | `CANCELLED`, no timeout |
 | `test_measure_failure_retry` | Invalid sample at cmd 5 | `UNCERTAIN`, retry within budget |
 
 All tests must run in **host simulation** (`tests/benchmark_smoothaf.c`) — no hardware required.
@@ -349,7 +349,7 @@ All tests must run in **host simulation** (`tests/benchmark_smoothaf.c`) — no 
    - Verify EP Summary shows `lens=`, `wait2=`, `smpw=` timing breakdown
    - Check Best Pos / Current Pos handling at episode end
 3. **Stress test**: Low light, low contrast, rapid direction changes
-4. **Verify STOP/PANIC** still terminates episode immediately without extra moves
+4. **Verify STOP** still terminates episode immediately without extra moves
 
 ---
 
@@ -363,7 +363,7 @@ All tests must run in **host simulation** (`tests/benchmark_smoothaf.c`) — no 
 | `test_best_pos_vs_current_at_timeout` | Best at cmd 6, timeout at cmd 8 → `best_position ≠ current_position` |
 | `test_recovery_not_triggered_legacy_hc` | Legacy HC + recovery ON → Recovery never starts |
 | `test_monitor_overrun_accumulation` | 2+ overruns @ 120ms interval → Timeout detected correctly |
-| `test_stop_panic_during_episode` | STOP/PANIC at cmd 3 → CANCELLED, no timeout |
+| `test_stop_during_episode` | STOP at cmd 3 → CANCELLED, no timeout |
 | `test_measure_failure_retry` | Invalid sample at cmd 5 → UNCERTAIN, retry within budget |
 | `test_command_limit_enforced` | 8 commands used → SEARCH_LIMIT, not TIMEOUT |
 

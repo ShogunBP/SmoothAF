@@ -70,8 +70,8 @@ The module depends on Legacy interfaces for menu registration, LiveView VRAM, ta
 ## Development safety rules
 
 - Keep `Enable=0` at initialization.
-- Preserve PANIC, explicit Rearm and bounded command/reversal budgets.
-- Keep Movie Active movement behind its explicit experimental authorization and normal H.264 recording gates; RAW/custom recording and competing controllers remain blocked. Movie Dry Run may read VRAM but never move the lens. Keep MF, Follow Focus, Rack Focus and Focus Stacking blocked.
+- Preserve Enable as the sole user activation control, STOP cancellation, and bounded command/reversal budgets.
+- Keep Movie movement behind technical LiveView, normal H.264 recording, and competing-controller gates; RAW/custom recording remains blocked. Movie Dry Run may read VRAM but never move the lens. Keep MF, Follow Focus, Rack Focus and Focus Stacking blocked.
 - Do not add continuous card logging; use the fixed in-memory diagnostic history.
 - Do not treat `lens_focus()` success as proof of physical movement.
 - Preserve the separation between host simulation, ARM build validation and controlled camera testing.
@@ -79,4 +79,4 @@ The module depends on Legacy interfaces for menu registration, LiveView VRAM, ta
 
 ## Migration note
 
-The FastAF-to-SmoothAF migration renamed the module and internal symbols while preserving the focus algorithm, Safe Mode, PANIC behavior, task limits and the `MENU_EOL` fix. The historical `fastaf.mo` is not interchangeable evidence for a newly built `smoothaf.mo`; each renamed artifact requires independent validation.
+The FastAF-to-SmoothAF migration renamed the module and internal symbols while preserving the focus algorithm, Enable/STOP lifecycle, task limits and the `MENU_EOL` fix. The historical `fastaf.mo` is not interchangeable evidence for a newly built `smoothaf.mo`; each renamed artifact requires independent validation.

@@ -45,11 +45,10 @@ static void test_algorithm_selection_and_recovery(void)
           "Focus Test keeps Current Vlog isolated");
     CHECK(smoothaf_algorithm_focus_test_supported(SMOOTHAF_ALGORITHM_NORMAL_AF) == 1,
           "Focus Test supports the reusable controllers");
-    CHECK(smoothaf_recovery_should_start(1, SMOOTHAF_RECOVERY_TRIGGER_SCORE - 1, 0, 0),
+    CHECK(smoothaf_recovery_should_start(1, SMOOTHAF_RECOVERY_TRIGGER_SCORE - 1),
           "far recovery starts only below its bounded threshold");
-    CHECK(!smoothaf_recovery_should_start(1, 0, 1, 0) &&
-          smoothaf_recovery_should_start(1, 0, 1, 1),
-          "Movie recovery requires explicit opt-in");
+    CHECK(smoothaf_recovery_should_start(1, 0),
+          "far recovery remains available when explicitly enabled by its setting");
     smoothaf_recovery_begin(&recovery, 100, 1);
     CHECK(recovery.phase == SMOOTHAF_RECOVERY_COARSE &&
           smoothaf_recovery_next(&recovery, &direction, &step) &&
@@ -522,30 +521,11 @@ static void sim_reset(struct sim_ctx *s)
     memset(s, 0, sizeof(*s));
 }
 
-static void test_safe_mode_panic(void)
-{
-    volatile int enabled = 1;
-    volatile int cancel = 0;
-    volatile int panic = 0;
-
-    CHECK(smoothaf_can_start(enabled, panic, 0),
-          "safe mode allows enabled idle start");
-    smoothaf_panic_latch(&enabled, &cancel, &panic);
-    CHECK(panic && cancel && !enabled,
-          "panic disables and cancels immediately");
-    CHECK(!smoothaf_can_start(1, panic, 0),
-          "panic blocks a new task");
-    smoothaf_panic_rearm(&cancel, &panic);
-    CHECK(!panic && !cancel, "rearm clears panic and cancellation");
-    CHECK(!smoothaf_can_start(enabled, panic, 0),
-          "rearm leaves safe mode disabled");
-}
-
 static void test_enable_and_task_gate(void)
 {
-    CHECK(!smoothaf_can_start(0, 0, 0), "movement starts disabled");
-    CHECK(smoothaf_can_start(1, 0, 0), "enabled movement may reserve a task");
-    CHECK(!smoothaf_can_start(1, 0, 1), "active task blocks a second task");
+    CHECK(!smoothaf_can_start(0, 0), "movement starts disabled");
+    CHECK(smoothaf_can_start(1, 0), "enabled movement may reserve a task");
+    CHECK(!smoothaf_can_start(1, 1), "active task blocks a second task");
     CHECK(SMOOTHAF_MAX_COMMANDS == 16, "command limit is preserved");
     CHECK(SMOOTHAF_MAX_REVERSALS == 4, "reversal limit is preserved");
 }
@@ -566,10 +546,10 @@ static void test_measure_route(void)
           "Measure does not race another focus task");
     CHECK(smoothaf_measure_route_for(1, 0, 0) ==
           SMOOTHAF_MEASURE_ROUTE_BLOCKED,
-          "panic blocks Measure start");
+          "cancellation blocks Measure start");
     CHECK(smoothaf_measure_route_for(1, 1, 1) ==
           SMOOTHAF_MEASURE_ROUTE_BLOCKED,
-          "panic blocks the queued monitor route");
+          "cancellation blocks the queued monitor route");
 }
 
 static void test_measure_all_metrics(void)
@@ -884,7 +864,6 @@ int main(void)
     test_metrics();
     test_enable_and_task_gate();
     test_measure_route();
-    test_safe_mode_panic();
     test_measure_all_metrics();
     test_monitor_states_are_passive();
     test_hill_climb();

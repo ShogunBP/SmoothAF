@@ -164,6 +164,7 @@ void smoothaf_log_fio_init(struct smoothaf_log_fio_backend *fio) {
 
 void smoothaf_log_fio_request_enabled(struct smoothaf_log_fio_backend *fio, bool enabled) {
     if (!fio) return;
+    if (fio->requested_enabled == enabled && !fio->config_pending) return;
     fio->requested_enabled = enabled;
     fio->config_pending = true;
 }
@@ -172,6 +173,8 @@ void smoothaf_log_fio_request_limits(struct smoothaf_log_fio_backend *fio,
                                      uint32_t max_file_size_bytes,
                                      uint32_t max_files) {
     if (!fio) return;
+    if (fio->requested_max_file_size_bytes == max_file_size_bytes &&
+        fio->requested_max_files == max_files && !fio->config_pending) return;
     fio->requested_max_file_size_bytes = max_file_size_bytes;
     fio->requested_max_files = max_files;
     fio->config_pending = true;
@@ -374,15 +377,15 @@ smoothaf_persist_log_write_result_e smoothaf_log_fio_write_batch(struct smoothaf
         fio->file_full_count++;
     }
 
-    /* Ensure cache is clean for DMA */
-    #ifndef SMOOTHAF_HOST_TEST
-    clean_d_cache();
-    #endif
-
     /* Write data. FIO_WriteFile returns the number of bytes written, so retry
      * a short write from the unwritten suffix while the card/file remains
-     * usable. */
+     * usable. The target FIO path may DMA from the caller's buffer, so clean
+     * the cache after the buffer is fully populated and immediately before
+     * each write of the corresponding suffix. */
     while (offset < len) {
+        #ifndef SMOOTHAF_HOST_TEST
+        clean_d_cache();
+        #endif
         int written = FIO_WriteFile(fio->current_file, data + offset, len - offset);
         if (written < 0) {
             fio->last_error = -4;  /* Write failed */

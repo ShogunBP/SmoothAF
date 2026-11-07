@@ -16,7 +16,7 @@ def main():
     required_header = (
         "SMOOTHAF_D1_MAX_SAMPLES 30u",
         "SMOOTHAF_D1_OWNER_D1",
-        "SMOOTHAF_D1_REJECT_STOP_PANIC",
+        "SMOOTHAF_D1_REJECT_STOP",
         "smoothaf_d1_gate_acquire",
         "smoothaf_d1_series_start",
         "smoothaf_d1_series_record",

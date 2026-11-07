@@ -42,9 +42,8 @@ int main(void)
           smoothaf_vlog_direction_forced_sign(SMOOTHAF_VLOG_DIRECTION_B) == 1,
           "A and B retain independently forced initial signs");
 
-    CHECK(!smoothaf_recovery_should_start(1, 0, 1, 0) &&
-          smoothaf_recovery_should_start(1, 0, 1, 1),
-          "Movie recovery must require explicit opt-in");
+    CHECK(smoothaf_recovery_should_start(1, 0),
+          "far recovery predicate is independent of Movie policy");
     smoothaf_recovery_begin(&recovery, 100, -1);
     CHECK(recovery.phase == SMOOTHAF_RECOVERY_COARSE &&
           smoothaf_recovery_next(&recovery, &direction, &step) &&

@@ -414,41 +414,38 @@ static void test_vlog_af_lifecycle(void)
 
 static void test_movie_recording_policy(void)
 {
-    CHECK(!smoothaf_movie_active_recording_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 0, 1, 1, 1, 0, 0),
-          "Movie ACTIVE is blocked unless experimental authorization is ON");
-    CHECK(smoothaf_movie_active_recording_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 1, 0, 0) &&
-          smoothaf_movie_active_recording_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 1, 1, 1, 0, 0),
-          "authorized ACTIVE modes permit normal H.264 Movie recording");
-    CHECK(!smoothaf_movie_active_recording_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 0, 0, 0),
-           "authorized ACTIVE remains blocked before H.264 recording starts");
-    CHECK(!smoothaf_movie_active_recording_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 1, 1, 0) &&
-          !smoothaf_movie_active_recording_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 1, 0, 1),
+    CHECK(smoothaf_movie_recording_allowed(
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 0, 0) &&
+          smoothaf_movie_recording_allowed(
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 1, 1, 0, 0),
+          "ACTIVE modes permit normal H.264 Movie recording without policy opt-in");
+    CHECK(!smoothaf_movie_recording_allowed(
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 0, 0, 0),
+           "ACTIVE remains blocked before H.264 recording starts");
+    CHECK(!smoothaf_movie_recording_allowed(
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 1, 0) &&
+          !smoothaf_movie_recording_allowed(
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 0, 1),
           "RAW and custom recording remain blocked");
-    CHECK(!smoothaf_movie_active_recording_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 0, 1, 0, 0),
+    CHECK(!smoothaf_movie_recording_allowed(
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 0, 1, 0, 0),
           "H.264 recording still requires Movie mode");
-    CHECK(!smoothaf_movie_active_gate_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 1, 0, 0,
+    CHECK(!smoothaf_movie_gate_allowed(
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 0, 0,
               0, 1, 0, 0, 0, 0) &&
-          !smoothaf_movie_active_gate_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 1, 0, 0,
+          !smoothaf_movie_gate_allowed(
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 0, 0,
               0, 0, 0, 1, 0, 0),
           "MF, Follow Focus, Rack Focus and stacking remain safety gates");
-    CHECK(smoothaf_movie_active_gate_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 1, 1, 1, 0, 0,
+    CHECK(smoothaf_movie_gate_allowed(
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 1, 1, 0, 0,
               0, 0, 0, 0, 0, 0),
-          "authorized ACTIVE gate accepts compatible H.264 state");
-    CHECK(!smoothaf_movie_active_gate_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 1, 0, 0,
+          "ACTIVE gate accepts compatible H.264 state");
+    CHECK(!smoothaf_movie_gate_allowed(
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 0, 0,
               1, 0, 0, 0, 0, 0) &&
-          !smoothaf_movie_active_gate_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 1, 0, 0,
+          !smoothaf_movie_gate_allowed(
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 0, 0,
               0, 0, 1, 0, 0, 0),
           "cancel and Continuous AF remain blocked for Movie Active");
 
@@ -1624,9 +1621,9 @@ static void test_far_focus_recovery_preserved(void)
     struct smoothaf_recovery recovery;
     smoothaf_recovery_init(&recovery);
 
-    CHECK(!smoothaf_recovery_should_start(0, 100, 0, 0),
+    CHECK(!smoothaf_recovery_should_start(0, 100),
           "recovery disabled by default");
-    CHECK(smoothaf_recovery_should_start(1, 50, 0, 1),
+    CHECK(smoothaf_recovery_should_start(1, 50),
           "recovery enabled for low score with explicit opt-in");
 
     smoothaf_recovery_begin(&recovery, 50, 1);
@@ -1634,6 +1631,19 @@ static void test_far_focus_recovery_preserved(void)
           "recovery begins in COARSE phase");
     CHECK(recovery.initial_score == 50 && recovery.best_score == 50,
           "initial and best scores recorded");
+
+    {
+        struct smoothaf_vlog_af af;
+        smoothaf_vlog_af_init(&af);
+        smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 50);
+        smoothaf_vlog_af_reserve_recovery(&af, 1);
+        CHECK(af.recovery_reserved_commands == 1,
+              "recovery reserves its bounded command allowance");
+        smoothaf_vlog_af_stop(&af);
+        CHECK(af.recovery.phase == SMOOTHAF_RECOVERY_IDLE &&
+              af.recovery_reserved_commands == 0,
+              "stopping recovery clears phase and reserved allowance");
+    }
 }
 
 /* 20. No concurrent commands */

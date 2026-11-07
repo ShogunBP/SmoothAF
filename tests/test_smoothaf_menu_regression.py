@@ -22,13 +22,12 @@ def test_menu_shape_and_lifecycle():
     top_names = [
         "Enable", "Vlog Monitor", "Diagnostic", "AF Performance",
         "Monitor Performance", "Algorithm Performance", "Focus Test",
-        "Status", "STOP", "PANIC / Emergency Stop", "Rearm Safe Mode",
-        "Build Info",
+        "Status", "STOP", "Build Info",
     ]
     top_positions = [menu.index('{ .name = "' + name + '"') for name in top_names]
     assert top_positions == sorted(top_positions)
     assert top_names[0] == "Enable"
-    assert top_names[-4:] == ["STOP", "PANIC / Emergency Stop", "Rearm Safe Mode", "Build Info"]
+    assert top_names[-2:] == ["STOP", "Build Info"]
 
     vlog = menu.split('{ .name = "Vlog Monitor"', 1)[1].split("MENU_EOL", 1)[0]
     assert '"Sample Int"' in vlog
@@ -37,9 +36,9 @@ def test_menu_shape_and_lifecycle():
     assert '"AF Algorithm"' in vlog
     assert '"AF Direction"' in vlog
     assert 'CHOICES("AUTO", "A", "B")' in vlog
-    assert '"Movie Active Exp"' in vlog
+    assert '"Movie Active Exp"' not in vlog
     assert '"Movie Active Experimental"' not in vlog
-    assert 'static CONFIG_INT("smoothaf.movie_active_experimental"' in source
+    assert 'smoothaf_movie_active_experimental' not in source
     assert '"Far Focus Recovery"' in vlog
     assert '.priv = &smoothaf_far_focus_recovery' in vlog
     assert 'MENU_SET_VALUE("%s", smoothaf_far_focus_recovery ? "ON" : "OFF")' in source
@@ -75,7 +74,7 @@ def test_menu_shape_and_lifecycle():
         '"Blur Recheck"', '"AF Last Dir"', '"SAD Score"', '"Lap Score"',
         '"Actual Int"', '"REC State"', '"Algorithm"', '"Search Dir"',
         '"Converge Why"', '"EP Summary"', '"Log Page"', '"Log Entry"',
-        '"Focus Step"', '"STOP"', '"PANIC / Emergency Stop"',
+        '"Focus Step"', '"STOP"',
     ):
         assert name in menu
 
@@ -93,7 +92,7 @@ def test_menu_shape_and_lifecycle():
     # exactly COUNT entries, so a MENU_EOL sentinel would be treated as an
     # entry and would trip ASSERT(new_entry->name) on the final iteration.
     assert "MENU_EOL" not in runtime_init_body
-    assert runtime_init_menu.count('{ .name = "') == 14
+    assert runtime_init_menu.count('{ .name = "') == 12
     operational_menu = source.split(
         "static struct menu_entry smoothaf_menu[] =", 1
     )[1].split("static unsigned int smoothaf_init(void)", 1)[0]
@@ -133,9 +132,13 @@ def test_menu_shape_and_lifecycle():
     task_entry = source.split('static void smoothaf_task_entry(void *arg)', 1)[1].split('static void smoothaf_fio_task', 1)[0]
     assert task_entry.index('smoothaf_d1_end_task_owner(task_id);') < task_entry.index('smoothaf_task_exited = 1;')
     assert 'lens_focus(direction, step, 1, 0)' in source
-    assert 'smoothaf_panic_latch' in source
-    assert 'smoothaf_panic_rearm' in source
+    assert 'smoothaf_panic_latch' not in source
+    assert 'smoothaf_panic_rearm' not in source
     assert 'smoothaf_can_start(smoothaf_enabled' in source
+    assert '{ .name = "Enable", .priv = &smoothaf_enabled, .max = 1,' in source
+    assert '.select = smoothaf_enable_select' in source
+    assert 'smoothaf_disable_runtime();' in source
+    assert 'smoothaf_d1_gate_clear_stop(&smoothaf_d1_gate);' in source
     assert 'smoothaf_vlog_af_can_arm(' in source
     assert 'smoothaf_vlog_af_command_block_reason' in source
     assert 'smoothaf_vlog_af_commands_available' in source
@@ -158,7 +161,10 @@ def test_menu_shape_and_lifecycle():
     assert 'SMOOTHAF_BUILD_ID' in source
     assert 'smoothaf_movie_automatic_session' in source
     assert 'smoothaf_movie_start_pending' in source
-    assert 'smoothaf_movie_active_experimental = 0;' in source
+    assert 'smoothaf_movie_active_experimental' not in source
+    build_script = (ROOT / 'build-smoothaf.ps1').read_text(encoding='utf-8')
+    assert 'b2-o9-' in build_script
+    assert 'b2-o8-' not in build_script
     assert 'smoothaf_build_info_update' in source
     assert 'smoothaf_cancel_pending_measure(' in source
     assert 'smoothaf_measure_route_for(' in source
@@ -263,21 +269,15 @@ def test_production_runtime_diagnostics_invariants():
     assert "READY INVARIANT" in source
     assert 'menu_add("SmoothAF Runtime", smoothaf_runtime_init_menu, COUNT(smoothaf_runtime_init_menu));' in init
     assert 'menu_add("SmoothAF", smoothaf_menu, COUNT(smoothaf_menu));' in init
-    assert source.count('"Code Identity"') == 3
-    assert source.count('"Data Identity"') == 3
+    assert '"Code Identity"' not in source
+    assert '"Data Identity"' not in source
     for callback in (
         "smoothaf_runtime_code_identity_update",
         "smoothaf_runtime_data_identity_update",
         "smoothaf_build_code_identity_update",
         "smoothaf_build_data_identity_update",
     ):
-        body = source.split("static MENU_UPDATE_FUNC(" + callback + ")", 1)[1].split("static ", 1)[0]
-        if "code" in callback:
-            assert "&smoothaf_init" in body
-            assert "&smoothaf_lock" in body
-        else:
-            assert "&smoothaf_sem" in body
-            assert "&smoothaf_runtime_sem_create_result" in body
+        assert callback not in source
 
     # The first runtime error is a latch: menu refreshes and later errors must
     # not clear or replace it.
@@ -293,6 +293,10 @@ def test_production_runtime_diagnostics_invariants():
     assert 'smoothaf_persist_log_get_flushed(&smoothaf_persist_log)' in source
     assert 'smoothaf_persist_fio.file_open_attempts' in source
     assert 'smoothaf_persist_fio.bytes_written' in source
+    assert 'smoothaf_persist_fio.current_filename' in source
+    assert 'smoothaf_persist_fio.last_error' in source
+    assert 'smoothaf_persist_fio.max_files_reached' in source
+    assert 'smoothaf_fio_task_exited' in source
     assert 'MENU_SET_VALUE("T=%u F=%u"' not in source
     assert 'MENU_SET_VALUE("G=%u F=%u"' not in source
 
@@ -351,7 +355,7 @@ def test_production_menu_and_task_start_paths():
     assert source.count(".priv = &smoothaf_logger_enabled") == 1
     assert source.count(".priv = &smoothaf_logger_fio_enabled") == 1
 
-    # Monitoring and Movie Active Exp leave task_exited to the common starter;
+    # Monitoring leaves task_exited to the common starter;
     # a failed semaphore acquisition therefore cannot leave a false 'active'
     # state behind before a task exists.
     assert "smoothaf_task_exited = 0;" not in monitor_select
@@ -394,7 +398,7 @@ def test_production_d1_lifecycle_synchronization():
     assert source.count("smoothaf_d1_gate_start_measurement(") == 1
     assert source.count("smoothaf_d1_end_task_owner(task_id)") >= 3
     assert source.count("smoothaf_d1_gate_signal_stop_urgent") >= 3
-    assert "smoothaf_d1_gate_signal_stop_urgent(&smoothaf_d1_gate, 1);" in source
+    assert "smoothaf_d1_gate_signal_stop_urgent(&smoothaf_d1_gate);" in source
     assert "smoothaf_d1_sync_stop_state();" in source
     assert "smoothaf_d1_gate_set_episode(&smoothaf_d1_gate, 1);" in source
     assert "smoothaf_d1_gate_set_episode(&smoothaf_d1_gate, 0);" in source

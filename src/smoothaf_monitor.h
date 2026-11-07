@@ -244,26 +244,26 @@ static inline int smoothaf_movie_recording_observe(
     return 2;
 }
 
-/* Movie Active is an explicitly authorized experiment.  It is deliberately
- * limited to normal H.264 Movie recording; RAW/custom remain blocked. */
-static inline int smoothaf_movie_active_recording_allowed(
-    int mode, int experimental, int liveview, int movie,
+/* Physical movement in Movie remains limited to LiveView, normal H.264, and
+ * the existing competing-controller exclusions.  Enable is the only product
+ * authorization; RAW/custom recording remain fail-closed. */
+static inline int smoothaf_movie_recording_allowed(
+    int mode, int liveview, int movie,
     int recording_h264, int recording_custom, int recording_raw)
 {
-    return experimental &&
-           (mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+    return (mode == SMOOTHAF_VLOG_AF_ACTIVE ||
             mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) && liveview && movie &&
            recording_h264 && !recording_custom && !recording_raw;
 }
 
-static inline int smoothaf_movie_active_gate_allowed(
-    int mode, int experimental, int liveview, int movie,
+static inline int smoothaf_movie_gate_allowed(
+    int mode, int liveview, int movie,
     int recording_h264, int recording_custom, int recording_raw, int cancelled,
     int manual_focus, int continuous_af, int follow_focus,
     int rack_focus, int focus_stack)
 {
-    return smoothaf_movie_active_recording_allowed(
-               mode, experimental, liveview, movie, recording_h264,
+    return smoothaf_movie_recording_allowed(
+               mode, liveview, movie, recording_h264,
                recording_custom, recording_raw) && !cancelled &&
            !manual_focus && !continuous_af && !follow_focus &&
            !rack_focus && !focus_stack;
@@ -1557,6 +1557,7 @@ static inline void smoothaf_vlog_af_stop(struct smoothaf_vlog_af *af)
                          : SMOOTHAF_VLOG_AF_RESULT_NO_MOVEMENT;
     af->state = SMOOTHAF_VLOG_AF_COMPLETE;
     smoothaf_recovery_init(&af->recovery);
+    af->recovery_reserved_commands = 0;
 }
 
 static inline void smoothaf_vlog_af_record_measure(
@@ -1759,6 +1760,7 @@ static inline void smoothaf_vlog_af_abort_environmental(
     af->wait_for_blur_clear = 1;
     if (af->episodes_completed != UINT32_MAX) af->episodes_completed++;
     smoothaf_recovery_init(&af->recovery);
+    af->recovery_reserved_commands = 0;
 }
 
 /* Only a completed search whose final confident sample still represents the

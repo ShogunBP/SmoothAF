@@ -1,6 +1,6 @@
 # SmoothAF Research
 
-This document records research, code-confirmed facts, technical inferences and hypotheses requiring physical validation. Movie Active is an explicitly authorized experimental path only; it does not claim compatibility, Canon Native Continuous AF, or safe recording-time movement before physical evidence.
+This document records research, code-confirmed facts, technical inferences and hypotheses requiring physical validation. Movie recording-time movement remains a technically gated experimental path; it does not claim compatibility, Canon Native Continuous AF, or safe recording-time movement before physical evidence.
 
 See [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Roadmap](ROADMAP.md).
 
@@ -65,7 +65,7 @@ The Legacy code distinguishes photo Continuous AF and Movie Servo AF through `is
 
 Movie Dry Run now permits only LiveView + Movie + normal H.264 recording while `Vlog AF Mode=DRY RUN`. It reads the existing VRAM ROI and records sample validity, confidence, duration, score and recording start/end events in the fixed RAM telemetry/history path; it never calls `smoothaf_move()` or `lens_focus()`. Custom and RAW recording remain blocked, as do Movie standby and all non-Dry-Run operations. The existing menu is the least-invasive live visibility option, but it is not assumed to remain visible during recording; RAM Log Page/Log Entry is the post-clip fallback. This is a compatibility probe, not evidence that recording-time lens movement is safe.
 
-No evidence yet proves that EOS 600D firmware 1.0.2 accepts a module-triggered AF operation during recording, preserves exposure, keeps FPS stable, avoids LiveView interruption or supports safe cancellation. LiveView outside recording, Movie Mode in standby and active recording are separate environments. Movie Active remains disabled pending physical Dry Run evidence and a separate compatibility decision.
+No evidence yet proves that EOS 600D firmware 1.0.2 accepts a module-triggered AF operation during recording, preserves exposure, keeps FPS stable, avoids LiveView interruption or supports safe cancellation. LiveView outside recording, Movie Mode in standby and active recording are separate environments. Movie recording-time movement remains disabled pending physical Dry Run evidence and a separate compatibility decision.
 
 Face Detection Live Mode integration was not established. The presence of Canon focus states does not prove that a module call preserves or invokes face selection.
 

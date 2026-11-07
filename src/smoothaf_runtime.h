@@ -47,7 +47,6 @@ struct smoothaf_runtime_state {
     int fio_task_exited; /* 1 after failed creation or consumer exit */
     int monitor_started;
     int stop_requested;
-    int panic;
     int lock_held;
     int first_error;
     int last_error;
@@ -76,7 +75,6 @@ static inline void smoothaf_runtime_reset(struct smoothaf_runtime_state *state)
     state->fio_task_exited = 1;
     state->monitor_started = 0;
     state->stop_requested = 0;
-    state->panic = 0;
     state->lock_held = 0;
     state->first_error = SMOOTHAF_RUNTIME_OK;
     state->last_error = SMOOTHAF_RUNTIME_OK;
@@ -144,7 +142,7 @@ static inline int smoothaf_runtime_init(struct smoothaf_runtime_state *state,
 
 static inline int smoothaf_runtime_start_monitor(struct smoothaf_runtime_state *state)
 {
-    if (!state || !state->ready || state->stop_requested || state->panic)
+    if (!state || !state->ready || state->stop_requested)
         return 0;
     state->monitor_started = 1;
     return 1;
@@ -157,18 +155,10 @@ static inline void smoothaf_runtime_stop(struct smoothaf_runtime_state *state)
     state->monitor_started = 0;
 }
 
-static inline void smoothaf_runtime_panic(struct smoothaf_runtime_state *state)
-{
-    if (!state) return;
-    state->panic = 1;
-    state->stop_requested = 1;
-    state->monitor_started = 0;
-}
-
 static inline int smoothaf_runtime_can_move(const struct smoothaf_runtime_state *state)
 {
     return state && state->ready && state->monitor_started &&
-           !state->stop_requested && !state->panic;
+           !state->stop_requested;
 }
 
 static inline void smoothaf_runtime_shutdown(struct smoothaf_runtime_state *state,

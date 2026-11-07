@@ -26,7 +26,7 @@
 
 #define SMOOTHAF_D1_REJECT_NONE 0
 #define SMOOTHAF_D1_REJECT_LOCK 1
-#define SMOOTHAF_D1_REJECT_STOP_PANIC 2
+#define SMOOTHAF_D1_REJECT_STOP 2
 #define SMOOTHAF_D1_REJECT_MONITOR 3
 #define SMOOTHAF_D1_REJECT_EPISODE 4
 #define SMOOTHAF_D1_REJECT_FOCUS_TEST 5
@@ -64,7 +64,6 @@ struct smoothaf_d1_gate_state
     volatile int episode_active;
     volatile int focus_test_active;
     volatile int stop_requested;
-    volatile int panic;
     uint32_t generation;
 };
 
@@ -147,6 +146,10 @@ struct smoothaf_d1_series
     volatile int status;
     volatile int end_published;
     volatile int integrity;
+    /* Collection/provenance validity is separate from best-effort logger
+     * publication. A dropped telemetry record must not turn a complete
+     * 30-sample measurement into a false collection error. */
+    volatile int collection_integrity;
     volatile int last_reject;
     struct smoothaf_d1_sample samples[SMOOTHAF_D1_MAX_SAMPLES];
     smoothaf_d1_publish_start_fn publish_start;
@@ -208,9 +211,9 @@ static inline int smoothaf_d1_gate_start_monitor(struct smoothaf_d1_gate *gate,
                                                  int *reason)
 {
     if (!smoothaf_d1_lock(gate)) return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_LOCK);
-    if (gate->state.stop_requested || gate->state.panic) {
+    if (gate->state.stop_requested) {
         smoothaf_d1_unlock(gate);
-        return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_STOP_PANIC);
+        return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_STOP);
     }
     if (gate->state.owner != SMOOTHAF_D1_OWNER_NONE) {
         smoothaf_d1_unlock(gate);
@@ -235,9 +238,9 @@ static inline int smoothaf_d1_gate_start_focus_test(struct smoothaf_d1_gate *gat
                                                     int *reason)
 {
     if (!smoothaf_d1_lock(gate)) return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_LOCK);
-    if (gate->state.stop_requested || gate->state.panic) {
+    if (gate->state.stop_requested) {
         smoothaf_d1_unlock(gate);
-        return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_STOP_PANIC);
+        return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_STOP);
     }
     if (gate->state.owner != SMOOTHAF_D1_OWNER_NONE ||
         gate->state.monitor_active || gate->state.episode_active) {
@@ -259,9 +262,9 @@ static inline int smoothaf_d1_gate_start_measurement(struct smoothaf_d1_gate *ga
                                                      int *reason)
 {
     if (!smoothaf_d1_lock(gate)) return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_LOCK);
-    if (gate->state.stop_requested || gate->state.panic) {
+    if (gate->state.stop_requested) {
         smoothaf_d1_unlock(gate);
-        return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_STOP_PANIC);
+        return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_STOP);
     }
     if (gate->state.owner != SMOOTHAF_D1_OWNER_NONE) {
         smoothaf_d1_unlock(gate);
@@ -285,7 +288,7 @@ static inline int smoothaf_d1_gate_owns_generation(struct smoothaf_d1_gate *gate
     if (!smoothaf_d1_lock(gate)) return 0;
     owns = gate->state.owner == SMOOTHAF_D1_OWNER_D1 &&
            gate->state.generation == generation &&
-           !gate->state.stop_requested && !gate->state.panic;
+           !gate->state.stop_requested;
     smoothaf_d1_unlock(gate);
     return owns;
 }
@@ -299,9 +302,9 @@ static inline int smoothaf_d1_gate_acquire(struct smoothaf_d1_gate *gate,
                                            int *reason)
 {
     if (!smoothaf_d1_lock(gate)) return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_LOCK);
-    if (gate->state.stop_requested || gate->state.panic) {
+    if (gate->state.stop_requested) {
         smoothaf_d1_unlock(gate);
-        return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_STOP_PANIC);
+        return smoothaf_d1_gate_reject(reason, SMOOTHAF_D1_REJECT_STOP);
     }
     if (gate->state.monitor_active) {
         smoothaf_d1_unlock(gate);
@@ -373,31 +376,27 @@ static inline void smoothaf_d1_gate_set_episode(struct smoothaf_d1_gate *gate,
     smoothaf_d1_unlock(gate);
 }
 
-static inline void smoothaf_d1_gate_signal_stop(struct smoothaf_d1_gate *gate,
-                                                int panic)
+static inline void smoothaf_d1_gate_signal_stop(struct smoothaf_d1_gate *gate)
 {
     if (!smoothaf_d1_lock(gate)) return;
     gate->state.stop_requested = 1;
-    if (panic) gate->state.panic = 1;
     smoothaf_d1_unlock(gate);
 }
 
-/* PANIC may run without the semaphore because a focus task can own it or be
- * inside a synchronous lens primitive.  Only cancellation bits are latched
- * urgently; normal ownership transitions still use the shared lock. */
+/* Stop may run without the semaphore because a focus task can own it or be
+ * inside a synchronous lens primitive. */
 static inline void smoothaf_d1_gate_signal_stop_urgent(
-    struct smoothaf_d1_gate *gate, int panic)
+    struct smoothaf_d1_gate *gate)
 {
     if (!gate) return;
     gate->state.stop_requested = 1;
-    if (panic) gate->state.panic = 1;
 }
 
 static inline int smoothaf_d1_gate_cancelled(struct smoothaf_d1_gate *gate)
 {
     int cancelled;
     if (!smoothaf_d1_lock(gate)) return 1;
-    cancelled = gate->state.stop_requested || gate->state.panic;
+    cancelled = gate->state.stop_requested;
     smoothaf_d1_unlock(gate);
     return cancelled;
 }
@@ -406,7 +405,6 @@ static inline void smoothaf_d1_gate_clear_stop(struct smoothaf_d1_gate *gate)
 {
     if (!smoothaf_d1_lock(gate)) return;
     gate->state.stop_requested = 0;
-    gate->state.panic = 0;
     smoothaf_d1_unlock(gate);
 }
 
@@ -426,6 +424,8 @@ static inline void smoothaf_d1_count_independent_publish(
         series->published++;
         return;
     }
+    /* Preserve the aggregate publication diagnostic while collection_integrity
+     * below remains reserved for collection/provenance faults. */
     series->integrity = 0;
     if (result == SMOOTHAF_D1_PUBLISH_DROP) {
         if (drops) (*drops)++;
@@ -465,6 +465,7 @@ static inline int smoothaf_d1_series_start(
     series->requested = requested;
     series->status = SMOOTHAF_D1_STATUS_ACTIVE;
     series->integrity = 1;
+    series->collection_integrity = 1;
     if (context) series->context = *context;
     series->publish_start = publish_start;
     series->publish_context_event = publish_context_event;
@@ -530,7 +531,7 @@ static inline int smoothaf_d1_series_record_metric(struct smoothaf_d1_series *se
         return 0;
     }
     if (smoothaf_d1_gate_cancelled(series->gate)) {
-        series->last_reject = SMOOTHAF_D1_REJECT_STOP_PANIC;
+        series->last_reject = SMOOTHAF_D1_REJECT_STOP;
         series->status = SMOOTHAF_D1_STATUS_CANCELLED;
         series->ended_ms = timestamp_ms;
         smoothaf_d1_gate_end(series->gate, series->owner);
@@ -539,12 +540,14 @@ static inline int smoothaf_d1_series_record_metric(struct smoothaf_d1_series *se
     if (!smoothaf_d1_gate_owns_generation(series->gate, series->generation)) {
         series->foreign_producer_count++;
         series->integrity = 0;
+        series->collection_integrity = 0;
         series->last_reject = SMOOTHAF_D1_REJECT_FOREIGN_PRODUCER;
         return 0;
     }
     if (producer_id != series->owner) {
         series->foreign_producer_count++;
         series->integrity = 0;
+        series->collection_integrity = 0;
         series->last_reject = SMOOTHAF_D1_REJECT_FOREIGN_PRODUCER;
         return 0;
     }
@@ -557,9 +560,11 @@ static inline int smoothaf_d1_series_record_metric(struct smoothaf_d1_series *se
         series->sequence_gaps += sequence - series->next_sequence;
         series->dropped_count += sequence - series->next_sequence;
         series->integrity = 0;
+        series->collection_integrity = 0;
     } else if (sequence < series->next_sequence) {
         series->error_count++;
         series->integrity = 0;
+        series->collection_integrity = 0;
         series->last_reject = SMOOTHAF_D1_REJECT_INVALID;
         return 0;
     }
@@ -612,12 +617,8 @@ static inline int smoothaf_d1_series_finish(struct smoothaf_d1_series *series,
     if (series->status == SMOOTHAF_D1_STATUS_ACTIVE)
         series->status = status;
     if (series->status == SMOOTHAF_D1_STATUS_NORMAL &&
-        (series->produced != series->requested || !series->integrity ||
-         series->start_accepted != series->start_attempts ||
-         series->context_accepted != series->context_attempts ||
-         series->context_aux_accepted != series->context_aux_attempts ||
-         series->sample_accepted != series->sample_attempts ||
-         series->end_accepted != series->end_attempts))
+        (series->produced != series->requested ||
+         !series->collection_integrity))
         series->status = SMOOTHAF_D1_STATUS_ERROR;
     series->ended_ms = ended_ms;
     if (series->publish_end) {

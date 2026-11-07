@@ -330,28 +330,11 @@ static inline int smoothaf_has_confidence(int score, int mean)
     return mean >= SMOOTHAF_MIN_LUMA && score >= SMOOTHAF_MIN_SCORE;
 }
 
-/* Safe-mode writes are lock-free so emergency stop remains available while
- * the focus task owns the semaphore or is blocked in lens_focus(). */
-static inline void smoothaf_panic_latch(volatile int *enabled,
-                                        volatile int *cancel,
-                                        volatile int *panic)
+/* Movement requires explicit Enable and an idle task.  Enable is the single
+ * user-facing authorization; cancellation is handled by the runtime owner. */
+static inline int smoothaf_can_start(int enabled, int running)
 {
-    *panic = 1;
-    *cancel = 1;
-    *enabled = 0;
-}
-
-static inline void smoothaf_panic_rearm(volatile int *cancel,
-                                        volatile int *panic)
-{
-    *panic = 0;
-    *cancel = 0;
-}
-
-/* Movement still requires explicit Enable, no panic latch, and an idle task. */
-static inline int smoothaf_can_start(int enabled, int panic, int running)
-{
-    return enabled && !panic && !running;
+    return enabled && !running;
 }
 
 /* A manual measurement is read-only.  It can run directly when idle, or be
@@ -365,9 +348,9 @@ enum smoothaf_measure_route
 };
 
 static inline enum smoothaf_measure_route smoothaf_measure_route_for(
-    int panic, int task_running, int monitor_accepting)
+    int stopped, int task_running, int monitor_accepting)
 {
-    if (panic) return SMOOTHAF_MEASURE_ROUTE_BLOCKED;
+    if (stopped) return SMOOTHAF_MEASURE_ROUTE_BLOCKED;
     if (!task_running) return SMOOTHAF_MEASURE_ROUTE_DIRECT;
     if (monitor_accepting) return SMOOTHAF_MEASURE_ROUTE_QUEUED;
     return SMOOTHAF_MEASURE_ROUTE_BLOCKED;

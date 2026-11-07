@@ -123,9 +123,8 @@ static void test_acquisition_failure_is_safe(void)
     CHECK(task_calls == 0, "acquisition failure cannot create optional task");
     CHECK(!smoothaf_runtime_start_monitor(&state), "unready runtime cannot start monitor");
     smoothaf_runtime_stop(&state);
-    smoothaf_runtime_panic(&state);
     CHECK(!smoothaf_runtime_can_move(&state),
-          "STOP/PANIC after initialization failure cannot authorize movement");
+          "STOP after initialization failure cannot authorize movement");
 }
 
 static void test_release_failure_is_safe(void)
@@ -183,11 +182,9 @@ static void test_partial_cleanup_stop_panic_and_no_move(void)
 
     reset_mocks();
     CHECK(smoothaf_runtime_init(&state, &OPS, 0), "runtime can be reinitialized");
-    CHECK(smoothaf_runtime_start_monitor(&state), "monitor starts before panic");
-    smoothaf_runtime_panic(&state);
-    CHECK(!smoothaf_runtime_can_move(&state), "PANIC closes movement gate");
+    CHECK(smoothaf_runtime_start_monitor(&state), "monitor starts before STOP");
     smoothaf_runtime_stop(&state);
-    CHECK(!smoothaf_runtime_can_move(&state), "STOP keeps movement gate closed");
+    CHECK(!smoothaf_runtime_can_move(&state), "STOP closes movement gate");
 }
 
 int main(void)

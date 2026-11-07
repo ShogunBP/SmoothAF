@@ -149,7 +149,7 @@ if ($ArmVerify) {
         $built = Join-Path $integration 'smoothaf.mo'
         if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw 'ARM verification completed without producing smoothaf.mo.' }
         New-Item -ItemType Directory -Path $ExperimentalRoot -Force | Out-Null
-        $experimentalRoot = Join-Path $ExperimentalRoot ("b2-o8-" + $ShortCommit + "-obs-on")
+        $experimentalRoot = Join-Path $ExperimentalRoot ("b2-o9-" + $ShortCommit + "-obs-on")
         if (Test-Path -LiteralPath $experimentalRoot) {
             throw "Refusing to overwrite existing experimental artifact: $experimentalRoot"
         }
