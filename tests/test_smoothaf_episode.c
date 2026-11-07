@@ -324,6 +324,7 @@ static void test_recovery_position_is_episode_relative(void)
 static void test_other_controllers_use_same_seam(void)
 {
     const int algorithms[] = {
+        SMOOTHAF_ALGORITHM_LEGACY_HC,
         SMOOTHAF_ALGORITHM_ADAPTIVE_HC,
         SMOOTHAF_ALGORITHM_NORMAL_AF,
     };
@@ -333,6 +334,11 @@ static void test_other_controllers_use_same_seam(void)
         struct episode_sim sim;
         int result;
         sim_init(&sim, algorithms[i], 2, 1, 12);
+        smoothaf_episode_configure_adaptive(&sim.af, 1, 1, 1, 1,
+                                            5, 2, 1, 3, 4);
+        CHECK(!sim.af.adaptive_enabled &&
+              smoothaf_vlog_af_algorithm_command_limit(&sim.af) == 12,
+              "Adaptive Budget does not replace non-Current-Vlog algorithm limits");
         result = sim_run_controller(&sim);
         CHECK(result == SMOOTHAF_VLOG_AF_RESULT_CONVERGED ||
               result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT,
@@ -588,10 +594,7 @@ static void test_adaptive_stage_steps_are_independent(void)
 
 static void test_adaptive_budget_trace(void)
 {
-    const int budgets[] = {
-        SMOOTHAF_STAGE_BUDGET_DEFAULT,
-        SMOOTHAF_STAGE_BUDGET_EXTENDED
-    };
+    const int budgets[] = { 4, 5, 8, 12, 15, 16 };
     size_t budget_index;
 
     for (budget_index = 0;
@@ -641,7 +644,15 @@ static void test_adaptive_budget_trace(void)
         }
 
         CHECK(commands == budgets[budget_index],
-              "adaptive trace terminates at the selected 8/16 budget");
+              "adaptive trace terminates at the selected 4..16 budget");
+        CHECK(af.adaptive_budget_snapshot == budgets[budget_index],
+              "adaptive episode retains its configured budget snapshot");
+        /* Simulate a menu edit after the episode was latched. */
+        af.adaptive_budget_configured = SMOOTHAF_STAGE_BUDGET_MIN;
+        CHECK(af.adaptive_budget_snapshot == budgets[budget_index] &&
+              smoothaf_vlog_af_algorithm_command_limit(&af) ==
+              (uint32_t)budgets[budget_index],
+              "active episode gate reads the frozen snapshot, not menu state");
         CHECK(af.commands == (uint32_t)budgets[budget_index] &&
               af.algorithm_commands == (uint32_t)budgets[budget_index],
               "effective algorithm command count matches the selected budget");
@@ -650,6 +661,11 @@ static void test_adaptive_budget_trace(void)
         CHECK(!af.armed && af.state == SMOOTHAF_VLOG_AF_COMPLETE &&
               af.episode_result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT,
               "adaptive budget termination is reported as SEARCH_LIMIT");
+        smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, score);
+        smoothaf_episode_configure_adaptive(&af, 1, 1, 1, 1, 5, 2, 1, 3,
+                                            SMOOTHAF_STAGE_BUDGET_MIN);
+        CHECK(af.adaptive_budget_snapshot == SMOOTHAF_STAGE_BUDGET_MIN,
+              "next episode can receive the edited budget at its safe boundary");
     }
 }
 
@@ -788,7 +804,7 @@ static void test_extreme_budget_comparison(void)
     extended_result = sim_run_controller(&extended);
     CHECK(baseline_result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT &&
           extended_result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT,
-          "8-versus-16 extreme-defocus comparison remains bounded");
+          "adaptive extreme-defocus comparison remains bounded");
     CHECK(baseline.lens_calls == SMOOTHAF_STAGE_BUDGET_DEFAULT &&
           extended.lens_calls == SMOOTHAF_STAGE_BUDGET_EXTENDED,
           "extended extreme budget issues only its explicitly selected commands");

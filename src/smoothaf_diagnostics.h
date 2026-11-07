@@ -130,6 +130,12 @@ struct smoothaf_episode_summary
     int16_t post_move_valid;
     int16_t confidence;
     int16_t complete;
+    int16_t adaptive_budget_configured;
+    int16_t adaptive_budget_effective;
+    int16_t adaptive_commands_remaining;
+    int16_t adaptive_stage;
+    int16_t adaptive_selected_step;
+    int16_t adaptive_sent_step;
 };
 
 struct smoothaf_episode_log

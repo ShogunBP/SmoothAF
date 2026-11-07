@@ -214,15 +214,18 @@ def test_menu_shape_and_lifecycle():
     assert 'SMOOTHAF_STAGE_EXTREME_TRAVEL_MAX 5' in stage_source
     assert 'SMOOTHAF_STAGE_MEDIUM_CANDIDATE 3' in stage_source
     assert 'SMOOTHAF_STAGE_FINE_CANDIDATE 2' in stage_source
+    assert 'SMOOTHAF_STAGE_BUDGET_MIN 4' in stage_source
     assert 'SMOOTHAF_STAGE_BUDGET_DEFAULT 8' in stage_source
     assert 'SMOOTHAF_STAGE_BUDGET_EXTENDED 16' in stage_source
+    assert '.min = SMOOTHAF_STAGE_BUDGET_MIN' in source
+    assert '.max = SMOOTHAF_STAGE_BUDGET_MAX' in source
+    assert 'CHOICES("8", "16")' not in source
     assert 'MODULE_CONFIG(smoothaf_extreme_step)' in source
     assert 'MODULE_CONFIG(smoothaf_medium_step)' in source
     assert 'MODULE_CONFIG(smoothaf_fine_step)' in source
     assert 'MODULE_CONFIG(smoothaf_adaptive_stages)' in source
     assert 'Adaptive Stages' in source
     assert 'Adaptive Budget' in source
-    assert 'CHOICES("8", "16")' in source
     assert 'smoothaf_stage_select' in implementation
     assert 'smoothaf_stage_effective_budget' in stage_source
     assert 'HOLD' in stage_source and 'REACQUIRE' in stage_source

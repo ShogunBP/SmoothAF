@@ -35,8 +35,12 @@ static inline void smoothaf_episode_configure_adaptive(
         medium_step, SMOOTHAF_STAGE_MEDIUM_CANDIDATE);
     af->adaptive_fine_step = smoothaf_stage_effective_step(
         fine_step, SMOOTHAF_STAGE_FINE_CANDIDATE);
-    af->adaptive_extreme_budget = smoothaf_stage_effective_budget(command_budget);
-    af->adaptive_command_budget = af->adaptive_extreme_budget;
+    /* This is the episode-boundary latch.  Never read the menu variable from
+     * the command path: a menu edit must affect only the next episode. */
+    af->adaptive_budget_configured = command_budget;
+    af->adaptive_budget_snapshot = smoothaf_stage_effective_budget(command_budget);
+    af->adaptive_extreme_budget = af->adaptive_budget_snapshot;
+    af->adaptive_command_budget = af->adaptive_budget_snapshot;
     af->adaptive_stage = SMOOTHAF_STAGE_REACQUIRE;
     af->adaptive_previous_stage = SMOOTHAF_STAGE_REACQUIRE;
     af->adaptive_trend = 0;

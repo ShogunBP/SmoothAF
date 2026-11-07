@@ -140,9 +140,10 @@ static CONFIG_INT("smoothaf.fine_step", smoothaf_fine_step,
                   SMOOTHAF_STAGE_FINE_CANDIDATE);
 static CONFIG_INT("smoothaf.adaptive_stages", smoothaf_adaptive_stages, 0);
 /* Adaptive acquisition is separately bounded so the historical Vlog limit is
- * untouched when Adaptive Stages is OFF.  16 remains an explicit experiment,
- * never an implicit global budget increase. */
-static CONFIG_INT("smoothaf.adaptive_budget", smoothaf_adaptive_budget, 8);
+ * untouched when Adaptive Stages is OFF.  The persisted value is the command
+ * count itself, with a safe default for missing or invalid saved values. */
+static CONFIG_INT("smoothaf.adaptive_budget", smoothaf_adaptive_budget,
+                  SMOOTHAF_STAGE_BUDGET_DEFAULT);
 /* Diagnostic Direction is reserved for explicit diagnostic movement.  Vlog AF
  * has its own persisted initial direction so changing the diagnostic control
  * cannot bias an already armed or newly automatic episode. */
@@ -945,6 +946,22 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
     summary.post_move_valid = (int16_t)smoothaf_af_post_move_valid;
     summary.confidence = (int16_t)smoothaf_af_confidence;
     summary.complete = 1;
+    summary.adaptive_budget_configured = (int16_t)
+        smoothaf_vlog_af.adaptive_budget_configured;
+    summary.adaptive_budget_effective = (int16_t)
+        (smoothaf_vlog_af.adaptive_enabled
+         ? smoothaf_vlog_af.adaptive_budget_snapshot : 0);
+    summary.adaptive_commands_remaining = (int16_t)
+        (smoothaf_vlog_af.adaptive_enabled
+         ? smoothaf_vlog_af_algorithm_commands_available(&smoothaf_vlog_af) : 0);
+    summary.adaptive_stage = (int16_t)smoothaf_vlog_af.adaptive_stage;
+    summary.adaptive_selected_step = (int16_t)smoothaf_stage_configured_step(
+        smoothaf_vlog_af.adaptive_stage,
+        smoothaf_vlog_af.adaptive_initial_step,
+        smoothaf_vlog_af.adaptive_medium_step,
+        smoothaf_vlog_af.adaptive_fine_step,
+        smoothaf_vlog_af.command_step);
+    summary.adaptive_sent_step = (int16_t)smoothaf_vlog_af.command_step;
     if (smoothaf_persist_session_episodes != UINT32_MAX)
         smoothaf_persist_session_episodes++;
     smoothaf_episode_log_summary(&smoothaf_episode_log, &summary);
@@ -1219,7 +1236,7 @@ static void smoothaf_persist_log_adaptive_state(uint32_t now, uint8_t reason)
                    ? smoothaf_stage_effective_step(configured_step,
                                                    af->command_step) : 0;
     budget = af->adaptive_enabled
-           ? smoothaf_stage_effective_budget(af->adaptive_command_budget)
+           ? smoothaf_stage_effective_budget(af->adaptive_budget_snapshot)
            : (af->algorithm_command_limit <= 255u
               ? (int)af->algorithm_command_limit : 255);
     changed = af->adaptive_last_logged_enabled != af->adaptive_enabled ||
@@ -1311,10 +1328,9 @@ static int smoothaf_vlog_adaptive_enabled(void)
 
 static int smoothaf_vlog_adaptive_budget(void)
 {
-    /* 16 is an opt-in acquisition experiment.  The normal Vlog limit remains
-     * untouched when Adaptive Stages is OFF. */
-    return smoothaf_adaptive_budget >= SMOOTHAF_STAGE_BUDGET_EXTENDED
-         ? SMOOTHAF_STAGE_BUDGET_EXTENDED : SMOOTHAF_STAGE_BUDGET_DEFAULT;
+    /* Normalize once at the episode boundary.  Adaptive Stages remains
+     * Current-Vlog-only and never changes the legacy algorithm limit. */
+    return smoothaf_stage_effective_budget(smoothaf_adaptive_budget);
 }
 
 static void smoothaf_vlog_configure_adaptive_episode(int blur_confirmed,
@@ -4832,7 +4848,7 @@ static MENU_UPDATE_FUNC(smoothaf_episode_summary_update)
                    (unsigned)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].episode_id,
                    smoothaf_episode_result_name(smoothaf_episode_summary_snapshot[
                        smoothaf_episode_summary_page].result));
-    MENU_SET_HELP("best=%d final=%d img=%ums wait=%ums move=%ums settle=%ums lens=%ums wait2=%ums smpw=%ums cmds=%u rev=%u",
+    MENU_SET_HELP("best=%d final=%d img=%ums wait=%ums move=%ums settle=%ums lens=%ums wait2=%ums smpw=%ums cmds=%u rev=%u budget=%d/%d left=%d stage=%d step=%d sent=%d",
                   (int)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].best_score,
                   (int)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].final_score,
                   (unsigned)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].image_ms,
@@ -4843,7 +4859,13 @@ static MENU_UPDATE_FUNC(smoothaf_episode_summary_update)
                   (unsigned)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].total_settle_ms,
                   (unsigned)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].total_sample_wait_ms,
                   (unsigned)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].commands,
-                  (unsigned)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].reversals);
+                  (unsigned)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].reversals,
+                  (int)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].adaptive_budget_configured,
+                  (int)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].adaptive_budget_effective,
+                  (int)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].adaptive_commands_remaining,
+                  (int)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].adaptive_stage,
+                  (int)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].adaptive_selected_step,
+                  (int)smoothaf_episode_summary_snapshot[smoothaf_episode_summary_page].adaptive_sent_step);
 }
 
 static MENU_SELECT_FUNC(smoothaf_episode_summary_previous_select)
@@ -4997,6 +5019,22 @@ static MENU_UPDATE_FUNC(smoothaf_vlog_af_commands_update)
 
 static MENU_UPDATE_FUNC(smoothaf_vlog_af_available_update)
 { MENU_SET_VALUE("%d", (int)smoothaf_vlog_af_commands_available(&smoothaf_vlog_af)); }
+
+static MENU_UPDATE_FUNC(smoothaf_adaptive_budget_status_update)
+{
+    struct smoothaf_vlog_af *af = &smoothaf_vlog_af;
+    int configured = smoothaf_stage_effective_budget(smoothaf_adaptive_budget);
+    int effective = af->adaptive_enabled ? af->adaptive_budget_snapshot : 0;
+    uint32_t remaining = af->adaptive_enabled
+                       ? smoothaf_vlog_af_algorithm_commands_available(af) : 0;
+    MENU_SET_VALUE("cfg=%d eff=%d used=%u left=%u stage=%s sel=%d sent=%d",
+                   configured, effective, (unsigned)af->algorithm_commands,
+                   (unsigned)remaining, smoothaf_stage_name(af->adaptive_stage),
+                   smoothaf_stage_configured_step(
+                       af->adaptive_stage, af->adaptive_initial_step,
+                       af->adaptive_medium_step, af->adaptive_fine_step,
+                       af->command_step), af->command_step);
+}
 
 static MENU_UPDATE_FUNC(smoothaf_vlog_af_last_command_update)
 {
@@ -5592,9 +5630,9 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "Adaptive Stages", .priv = &smoothaf_adaptive_stages,
           .max = 1, .help = "Enable production EXTREME/MEDIUM/FINE selection; OFF preserves historical Vlog Step." },
         { .name = "Adaptive Budget", .priv = &smoothaf_adaptive_budget,
-          .min = SMOOTHAF_STAGE_BUDGET_DEFAULT, .max = SMOOTHAF_STAGE_BUDGET_EXTENDED,
-          .choices = CHOICES("8", "16"), .unit = UNIT_DEC,
-          .help = "Adaptive acquisition budget only: 8 default, 16 bounded experiment." },
+          .min = SMOOTHAF_STAGE_BUDGET_MIN, .max = SMOOTHAF_STAGE_BUDGET_MAX,
+          .unit = UNIT_DEC,
+          .help = "Adaptive acquisition budget only: 4..16 physical commands; default 8." },
         { .name = "Sample Int", .priv = &smoothaf_monitor_interval,
           .min = SMOOTHAF_MONITOR_INTERVAL_1000, .max = SMOOTHAF_MONITOR_INTERVAL_50,
           .choices = CHOICES("1000 ms", "500 ms", "250 ms", "100 ms", "75 ms", "50 ms"),
@@ -5688,6 +5726,8 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "AF CMDs This EP", .update = smoothaf_af_commands_episode_update },
         { .name = "AUTO Probe CMDs", .update = smoothaf_af_auto_probe_commands_update },
         { .name = "Algorithm CMDs", .update = smoothaf_af_algorithm_commands_update },
+        { .name = "Adaptive Budget", .update = smoothaf_adaptive_budget_status_update,
+          .help = "Configured/effective snapshot, physical commands used/left, stage, selected step and sent step." },
         { .name = "AF CMD Limit", .priv = &smoothaf_vlog_episode_limit,
           .min = SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT, .max = SMOOTHAF_VLOG_AF_MAX_COMMANDS },
         { .name = "AF CMDs Left", .update = smoothaf_vlog_af_available_update },
@@ -5981,9 +6021,8 @@ static unsigned int smoothaf_init(void)
     smoothaf_vlog_algorithm_episode = smoothaf_vlog_algorithm;
     smoothaf_far_focus_recovery = smoothaf_far_focus_recovery ? 1 : 0;
     smoothaf_adaptive_stages = smoothaf_adaptive_stages ? 1 : 0;
-    if (smoothaf_adaptive_budget != SMOOTHAF_STAGE_BUDGET_DEFAULT &&
-        smoothaf_adaptive_budget != SMOOTHAF_STAGE_BUDGET_EXTENDED)
-        smoothaf_adaptive_budget = SMOOTHAF_STAGE_BUDGET_DEFAULT;
+    smoothaf_adaptive_budget = smoothaf_stage_effective_budget(
+        smoothaf_adaptive_budget);
     smoothaf_movie_automatic_session = 0;
     smoothaf_movie_start_pending = 0;
     smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_NONE;

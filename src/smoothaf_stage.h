@@ -22,6 +22,19 @@
 #define SMOOTHAF_STAGE_HOLD    3
 #define SMOOTHAF_STAGE_REACQUIRE 4
 
+static inline const char *smoothaf_stage_name(int stage)
+{
+    switch (stage)
+    {
+        case SMOOTHAF_STAGE_EXTREME: return "EXTREME";
+        case SMOOTHAF_STAGE_MEDIUM: return "MEDIUM";
+        case SMOOTHAF_STAGE_FINE: return "FINE";
+        case SMOOTHAF_STAGE_HOLD: return "HOLD";
+        case SMOOTHAF_STAGE_REACQUIRE: return "REACQUIRE";
+        default: return "UNKNOWN";
+    }
+}
+
 /* Adaptive Stages convergence lifecycle.  This is deliberately separate from
  * the movement stage above: CANDIDATE/HOLD are decisions about evidence, not
  * physical steps, and therefore cannot accidentally reach lens_focus(). */
@@ -33,16 +46,19 @@
 #define SMOOTHAF_ADAPTIVE_CONFIRMATIONS_REQUIRED 2
 #define SMOOTHAF_ADAPTIVE_LOSS_OBSERVATIONS_REQUIRED 2
 
-/* The comparison harness keeps the selected 8-command budget explicit and
- * evaluates an alternate 16-command budget without changing production
- * controller defaults. */
+/* Adaptive Stages owns an independent integer budget.  The persisted key was
+ * already a value (8 or 16), rather than a choice index, so those historical
+ * values remain unchanged while the menu now exposes the complete range. */
+#define SMOOTHAF_STAGE_BUDGET_MIN 4
 #define SMOOTHAF_STAGE_BUDGET_DEFAULT 8
 #define SMOOTHAF_STAGE_BUDGET_EXTENDED 16
+#define SMOOTHAF_STAGE_BUDGET_MAX SMOOTHAF_STAGE_BUDGET_EXTENDED
 
 static inline int smoothaf_stage_effective_budget(int requested)
 {
-    return requested == SMOOTHAF_STAGE_BUDGET_EXTENDED
-         ? SMOOTHAF_STAGE_BUDGET_EXTENDED : SMOOTHAF_STAGE_BUDGET_DEFAULT;
+    return requested >= SMOOTHAF_STAGE_BUDGET_MIN &&
+           requested <= SMOOTHAF_STAGE_BUDGET_MAX
+         ? requested : SMOOTHAF_STAGE_BUDGET_DEFAULT;
 }
 
 static inline int smoothaf_stage_step_valid(int step)

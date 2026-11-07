@@ -89,14 +89,20 @@ static void test_stage_configuration_and_selection(void)
           "Fine step preserves the independent configured value");
     CHECK(smoothaf_stage_configured_step(SMOOTHAF_STAGE_HOLD, 5, 3, 2, 3) == 0,
           "HOLD is passive and never produces a lens step");
-    CHECK(SMOOTHAF_STAGE_BUDGET_DEFAULT == 8 &&
-          SMOOTHAF_STAGE_BUDGET_EXTENDED == 16,
-          "8-versus-16 comparison budgets remain explicit and local");
-    CHECK(smoothaf_stage_effective_budget(8) == 8 &&
+    CHECK(SMOOTHAF_STAGE_BUDGET_MIN == 4 &&
+          SMOOTHAF_STAGE_BUDGET_DEFAULT == 8 &&
+          SMOOTHAF_STAGE_BUDGET_EXTENDED == 16 &&
+          SMOOTHAF_STAGE_BUDGET_MAX == 16,
+          "adaptive budget exposes the documented 4..16 range and default");
+    CHECK(smoothaf_stage_effective_budget(4) == 4 &&
+          smoothaf_stage_effective_budget(5) == 5 &&
+          smoothaf_stage_effective_budget(8) == 8 &&
+          smoothaf_stage_effective_budget(12) == 12 &&
+          smoothaf_stage_effective_budget(15) == 15 &&
           smoothaf_stage_effective_budget(16) == 16 &&
-          smoothaf_stage_effective_budget(9) == 8 &&
-          smoothaf_stage_effective_budget(15) == 8,
-          "adaptive budget normalization exposes only the 8/16 pair");
+          smoothaf_stage_effective_budget(3) == 8 &&
+          smoothaf_stage_effective_budget(17) == 8,
+          "adaptive budget normalization preserves every valid integer and defaults invalid values");
     CHECK(smoothaf_stage_effective_step(0, 3) == 3 &&
           smoothaf_stage_effective_step(9, 2) == 2,
           "invalid stage settings use the legacy fallback");

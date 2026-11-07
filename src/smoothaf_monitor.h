@@ -526,6 +526,11 @@ struct smoothaf_vlog_af
     int adaptive_blur_confirmed;
     int adaptive_overshoot;
     int adaptive_movements;
+    /* The configured value is retained for diagnostics; the snapshot is copied
+     * at episode configuration and is the only value used by the gates. */
+    int adaptive_budget_configured;
+    int adaptive_budget_snapshot;
+    /* Compatibility names retained for existing producer/log seams. */
     int adaptive_extreme_budget;
     int adaptive_command_budget;
     int adaptive_extreme_travel;
@@ -739,8 +744,8 @@ static inline uint32_t smoothaf_vlog_af_episode_command_limit(
     const struct smoothaf_vlog_af *af)
 {
     uint32_t algorithm = af->adaptive_enabled &&
-                         af->adaptive_command_budget >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
-                       ? (uint32_t)af->adaptive_command_budget
+                         af->adaptive_budget_snapshot >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+                       ? (uint32_t)af->adaptive_budget_snapshot
                        : (af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
                           ? af->algorithm_command_limit
                           : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
@@ -764,8 +769,8 @@ static inline uint32_t smoothaf_vlog_af_session_command_limit_for(
     const struct smoothaf_vlog_af *af, int auto_probe_enabled)
 {
     uint32_t limit = af->adaptive_enabled &&
-                     af->adaptive_command_budget >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
-                   ? (uint32_t)af->adaptive_command_budget
+                     af->adaptive_budget_snapshot >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+                   ? (uint32_t)af->adaptive_budget_snapshot
                    : (af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
                       ? af->algorithm_command_limit
                       : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
@@ -789,10 +794,10 @@ static inline uint32_t smoothaf_vlog_af_algorithm_command_limit(
 {
     /* Adaptive acquisition owns an explicit local budget.  Legacy and all
      * non-adaptive paths continue to use the historical menu limit. */
-    if (af->adaptive_enabled && af->adaptive_command_budget >=
+    if (af->adaptive_enabled && af->adaptive_budget_snapshot >=
         SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT)
-        return af->adaptive_command_budget <= SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS
-             ? (uint32_t)af->adaptive_command_budget
+        return af->adaptive_budget_snapshot <= SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS
+             ? (uint32_t)af->adaptive_budget_snapshot
              : SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS;
     return af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
          ? af->algorithm_command_limit
@@ -1241,6 +1246,8 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->adaptive_blur_confirmed = 0;
     af->adaptive_overshoot = 0;
     af->adaptive_movements = 0;
+    af->adaptive_budget_configured = SMOOTHAF_STAGE_BUDGET_DEFAULT;
+    af->adaptive_budget_snapshot = SMOOTHAF_STAGE_BUDGET_DEFAULT;
     af->adaptive_extreme_budget = SMOOTHAF_STAGE_BUDGET_DEFAULT;
     af->adaptive_command_budget = SMOOTHAF_STAGE_BUDGET_DEFAULT;
     af->adaptive_extreme_travel = SMOOTHAF_STAGE_EXTREME_TRAVEL_DEFAULT;

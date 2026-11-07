@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../src/smoothaf_diagnostics.h"
+#include "../src/smoothaf_stage.h"
 
 static int failures;
 #define CHECK(c,m) do { if (!(c)) { printf("FAIL: %s\n", m); failures++; } } while (0)
@@ -19,8 +20,8 @@ int main(void)
     smoothaf_log_init(&log);
     smoothaf_episode_log_init(&episodes);
     CHECK(sizeof(struct smoothaf_episode_event) <= 56 &&
-          sizeof(struct smoothaf_episode_summary) <= 96,
-          "compact episode records");
+          sizeof(struct smoothaf_episode_summary) <= 112,
+          "compact episode records with adaptive snapshot diagnostics");
     CHECK(strcmp(smoothaf_episode_event_name(SMOOTHAF_EPISODE_EVENT_POST_MOVE),
                  "POST_MOVE") == 0 &&
           strcmp(smoothaf_episode_result_name(SMOOTHAF_EPISODE_RESULT_WORSE),
@@ -44,6 +45,12 @@ int main(void)
     summary.started_ms = UINT32_MAX - 10;
     summary.ended_ms = 5;
     summary.result = SMOOTHAF_EPISODE_RESULT_WORSE;
+    summary.adaptive_budget_configured = 12;
+    summary.adaptive_budget_effective = 12;
+    summary.adaptive_commands_remaining = 4;
+    summary.adaptive_stage = SMOOTHAF_STAGE_FINE;
+    summary.adaptive_selected_step = 1;
+    summary.adaptive_sent_step = 1;
     smoothaf_episode_log_summary(&episodes, &summary);
     CHECK(smoothaf_episode_summaries_snapshot(&episodes, summaries,
                                               SMOOTHAF_EPISODE_SUMMARY_CAPACITY) == 1 &&
