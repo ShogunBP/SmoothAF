@@ -326,10 +326,11 @@ static inline int smoothaf_d1_gate_acquire(struct smoothaf_d1_gate *gate,
     return 1;
 }
 
-static inline void smoothaf_d1_gate_end(struct smoothaf_d1_gate *gate,
-                                        uint32_t owner)
+static inline int smoothaf_d1_gate_end(struct smoothaf_d1_gate *gate,
+                                       uint32_t owner)
 {
-    if (!smoothaf_d1_lock(gate)) return;
+    int ended = 0;
+    if (!smoothaf_d1_lock(gate)) return 0;
     if (gate->state.owner == owner) {
         gate->state.owner = SMOOTHAF_D1_OWNER_NONE;
         if (owner == SMOOTHAF_D1_OWNER_MONITOR) {
@@ -339,8 +340,27 @@ static inline void smoothaf_d1_gate_end(struct smoothaf_d1_gate *gate,
         if (owner == SMOOTHAF_D1_OWNER_FOCUS_TEST)
             gate->state.focus_test_active = 0;
         gate->state.generation++;
+        ended = 1;
     }
     smoothaf_d1_unlock(gate);
+    return ended;
+}
+
+/* Final task teardown must not publish task exit while leaving an owner stuck.
+ * The caller uses this only after the owning task has stopped all work; no new
+ * owner may be admitted while task_running remains set. */
+static inline void smoothaf_d1_gate_end_urgent(struct smoothaf_d1_gate *gate,
+                                               uint32_t owner)
+{
+    if (!gate || gate->state.owner != owner) return;
+    gate->state.owner = SMOOTHAF_D1_OWNER_NONE;
+    if (owner == SMOOTHAF_D1_OWNER_MONITOR) {
+        gate->state.monitor_active = 0;
+        gate->state.episode_active = 0;
+    }
+    if (owner == SMOOTHAF_D1_OWNER_FOCUS_TEST)
+        gate->state.focus_test_active = 0;
+    gate->state.generation++;
 }
 
 static inline void smoothaf_d1_gate_set_episode(struct smoothaf_d1_gate *gate,

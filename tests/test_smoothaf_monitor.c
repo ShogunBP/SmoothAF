@@ -473,6 +473,14 @@ static void test_movie_recording_policy(void)
     CHECK(!smoothaf_movie_dry_run_recording_allowed(
               SMOOTHAF_VLOG_AF_DRY_RUN, 1, 1, 1, 0, 1),
           "RAW recording remains blocked");
+    CHECK(smoothaf_movie_diagnostic_measurement_allowed(1, 1, 0, 0, 0) &&
+          smoothaf_movie_diagnostic_measurement_allowed(1, 1, 1, 0, 0),
+          "stationary diagnostics allow Movie REC OFF and normal H.264 REC ON");
+    CHECK(!smoothaf_movie_diagnostic_measurement_allowed(1, 0, 0, 0, 0) &&
+          !smoothaf_movie_diagnostic_measurement_allowed(0, 1, 1, 0, 0) &&
+          !smoothaf_movie_diagnostic_measurement_allowed(1, 1, 1, 1, 0) &&
+          !smoothaf_movie_diagnostic_measurement_allowed(1, 1, 0, 0, 1),
+          "stationary diagnostics require LV Movie and remain blocked for custom/RAW");
     CHECK(smoothaf_movie_dry_run_gate_allowed(
               SMOOTHAF_VLOG_AF_DRY_RUN, 1, 1, 1, 0, 0,
               0, 0, 0, 0, 0, 0),

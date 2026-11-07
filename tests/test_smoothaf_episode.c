@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../src/smoothaf_episode.h"
+#include "../src/smoothaf_stage.h"
 
 static int failures;
 #define CHECK(c, m) do { if (!(c)) { printf("FAIL: %s\n", m); failures++; } } while (0)
@@ -35,6 +36,7 @@ struct episode_sim
     int lighting_changed;
     int subject_motion;
     int cancelled;
+    int budget_override;
     struct sim_trace trace[SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS];
     int trace_count;
 };
@@ -185,7 +187,8 @@ static int sim_run_controller(struct episode_sim *sim)
             sim->cancelled = 1;
             continue;
         }
-        if (smoothaf_vlog_af_command_block_reason(&sim->af, 1, sim->now) !=
+        if (!sim->budget_override &&
+            smoothaf_vlog_af_command_block_reason(&sim->af, 1, sim->now) !=
             SMOOTHAF_VLOG_AF_BLOCK_NONE)
         {
             sim_finish(sim, SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT);
@@ -406,6 +409,108 @@ static void test_cancellation_phases(void)
           "result-phase cancellation preserves accepted command accounting");
 }
 
+static void test_adaptive_score_ownership(void)
+{
+    struct smoothaf_vlog_af af;
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 100);
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+    smoothaf_episode_configure_adaptive(&af, 1, 1, 1, 1, 3, 2, 1, 3, 8);
+    smoothaf_episode_record_adaptive_result(&af, 130);
+    smoothaf_vlog_af_record_result(&af, 130, 100);
+    CHECK(af.score_delta == 30 && af.best == 130 &&
+          af.episode_result == SMOOTHAF_VLOG_AF_RESULT_IMPROVED,
+          "adaptive history does not consume the canonical score delta");
+}
+
+static void test_adaptive_stage_command_selection(void)
+{
+    struct smoothaf_vlog_af af;
+    int direction;
+    int step;
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 100);
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+    smoothaf_episode_configure_adaptive(&af, 1, 1, 1, 0,
+                                        5, 2, 1, 3, 8);
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                         1, 3, &direction, &step) == 2,
+          "adaptive HOLD remains passive before blur evidence");
+    CHECK(af.adaptive_passive_reacquires == 0,
+          "HOLD does not consume a REACQUIRE attempt");
+    af.adaptive_confidence = 0;
+    af.adaptive_texture_valid = 0;
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                         1, 3, &direction, &step) == 2 &&
+          af.adaptive_passive_reacquires == 0,
+          "UNKNOWN/REACQUIRE is distinct and leaves attempt accounting to the result path");
+    smoothaf_episode_mark_adaptive_blur(&af, 1);
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                       1, 3, &direction, &step) && step == 3,
+          "adaptive acquisition starts with the configured EXTREME step");
+    smoothaf_episode_commit_move(&af, direction, step, 100);
+    smoothaf_episode_prepare_score(&af, 120, 220);
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                       1, 3, &direction, &step) && step == 2,
+          "adaptive progression selects MEDIUM after the first response");
+    smoothaf_episode_commit_move(&af, direction, step, 300);
+    smoothaf_episode_prepare_score(&af, 140, 420);
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                       1, 3, &direction, &step) && step == 2,
+          "adaptive acquisition holds MEDIUM through the transition");
+    smoothaf_episode_commit_move(&af, direction, step, 500);
+    smoothaf_episode_prepare_score(&af, 150, 620);
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                       1, 3, &direction, &step) && step == 1,
+          "adaptive progression selects FINE after acquisition history");
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 100);
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+    smoothaf_episode_configure_adaptive(&af, 0, 1, 1, 1,
+                                        1, 1, 1, 3, 8);
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                       1, 3, &direction, &step) && step == 3,
+          "Adaptive OFF preserves the historical Vlog step");
+}
+
+static void test_extreme_budget_comparison(void)
+{
+    struct episode_sim baseline;
+    struct episode_sim extended;
+    int baseline_result;
+    int extended_result;
+
+    sim_init(&baseline, SMOOTHAF_ALGORITHM_LEGACY_HC, 20, 1,
+             SMOOTHAF_STAGE_BUDGET_DEFAULT);
+    sim_init(&extended, SMOOTHAF_ALGORITHM_LEGACY_HC, 20, 1,
+             SMOOTHAF_STAGE_BUDGET_EXTENDED);
+    /* The production menu remains capped at 12.  This host-only comparison
+     * deliberately widens the simulator's local algorithm allowance so the
+     * alternate 16-command experiment is measurable without changing it. */
+    extended.budget_override = 1;
+    extended.af.episode_limit = SMOOTHAF_STAGE_BUDGET_EXTENDED;
+    extended.af.algorithm_command_limit = SMOOTHAF_STAGE_BUDGET_EXTENDED;
+    baseline_result = sim_run_controller(&baseline);
+    extended_result = sim_run_controller(&extended);
+    CHECK(baseline_result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT &&
+          extended_result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT,
+          "8-versus-16 extreme-defocus comparison remains bounded");
+    CHECK(baseline.lens_calls == SMOOTHAF_STAGE_BUDGET_DEFAULT &&
+          extended.lens_calls == SMOOTHAF_STAGE_BUDGET_EXTENDED,
+          "extended extreme budget issues only its explicitly selected commands");
+    CHECK(baseline.af.commands <= SMOOTHAF_STAGE_BUDGET_DEFAULT &&
+          extended.af.commands <= SMOOTHAF_STAGE_BUDGET_EXTENDED,
+          "comparison budgets do not alter the production global default");
+    CHECK(extended.now > baseline.now,
+          "extended budget exposes a measurable synthetic cadence cost");
+}
+
 static void test_fixed_deadline_and_limits(void)
 {
     struct episode_sim sim;
@@ -557,6 +662,9 @@ int main(void)
     test_auto_direction_and_budget();
     test_failed_move_rolls_back_controller();
     test_cancellation_phases();
+    test_adaptive_score_ownership();
+    test_adaptive_stage_command_selection();
+    test_extreme_budget_comparison();
     test_fixed_deadline_and_limits();
     test_recovery_with_physical_trace();
     test_lighting_motion_and_dry_run_edges();

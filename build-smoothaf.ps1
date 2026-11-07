@@ -103,7 +103,10 @@ try {
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_logger_fio.c') $integration -Force
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_menu_toggle.h') $integration -Force
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_task_lifecycle.h') $integration -Force
-     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_d1.h') $integration -Force
+    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_d1.h') $integration -Force
+    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_stage.h') $integration -Force
+    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_measurement.h') $integration -Force
+    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_measure_task.h') $integration -Force
     $commit = $ShortCommit
     $buildId = "${commit}${BuildSuffix}-600D.102"
     Set-Content -LiteralPath (Join-Path $integration 'smoothaf_build_id.h') -Value @("#ifndef SMOOTHAF_BUILD_ID_H", "#define SMOOTHAF_BUILD_ID_H", "#define SMOOTHAF_BUILD_ID `"$buildId`"", "#define SMOOTHAF_BUILD_CONFIG `"600D.102`"", "static inline const char *smoothaf_build_id_value(void)", "{", "    return SMOOTHAF_BUILD_ID;", "}", "#endif") -Encoding ascii

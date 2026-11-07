@@ -4,12 +4,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "smoothaf.c"
 EPISODE_SOURCE = ROOT / "src" / "smoothaf_episode.h"
+STAGE_SOURCE = ROOT / "src" / "smoothaf_stage.h"
+MEASUREMENT_SOURCE = ROOT / "src" / "smoothaf_measurement.h"
+MEASURE_TASK_SOURCE = ROOT / "src" / "smoothaf_measure_task.h"
 
 
 def test_menu_shape_and_lifecycle():
     source = SOURCE.read_text(encoding="utf-8")
     episode_source = EPISODE_SOURCE.read_text(encoding="utf-8")
-    implementation = source + "\n" + episode_source
+    stage_source = STAGE_SOURCE.read_text(encoding="utf-8")
+    measurement_source = MEASUREMENT_SOURCE.read_text(encoding="utf-8")
+    measure_task_source = MEASURE_TASK_SOURCE.read_text(encoding="utf-8")
+    implementation = source + "\n" + episode_source + "\n" + stage_source + "\n" + measurement_source + "\n" + measure_task_source
     menu = source.split("static struct menu_entry smoothaf_menu[] =", 1)[1]
     menu = menu.split("static unsigned int smoothaf_init", 1)[0]
     assert "MENU_EOL" in menu
@@ -123,6 +129,9 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_monitor_task' in source
     assert 'smoothaf_task_stop_requested' in source
     assert 'smoothaf_task_exited = 1;' in source
+    assert 'smoothaf_d1_end_task_owner(task_id);' in source
+    task_entry = source.split('static void smoothaf_task_entry(void *arg)', 1)[1].split('static void smoothaf_fio_task', 1)[0]
+    assert task_entry.index('smoothaf_d1_end_task_owner(task_id);') < task_entry.index('smoothaf_task_exited = 1;')
     assert 'lens_focus(direction, step, 1, 0)' in source
     assert 'smoothaf_panic_latch' in source
     assert 'smoothaf_panic_rearm' in source
@@ -184,6 +193,29 @@ def test_menu_shape_and_lifecycle():
     assert 'MODULE_CONFIG(smoothaf_vlog_metric)' in source
     assert 'MODULE_CONFIG(smoothaf_test_step)' in source
     assert 'MODULE_CONFIG(smoothaf_vlog_step)' in source
+    assert '#include "smoothaf_stage.h"' in source
+    assert '#include "smoothaf_measurement.h"' in source
+    assert 'smoothaf_measurement_frame_read' in measurement_source
+    assert 'smoothaf_measurement_frame_valid' in measurement_source
+    assert 'smoothaf_measure_task_run' in measure_task_source
+    assert 'smoothaf_measure_task_block_reason' in source
+    assert 'smoothaf_measure_task_run(&io, smoothaf_active_metric())' in source
+    assert 'Copy-Item (Join-Path $ProjectRoot \'src\\smoothaf_measurement.h\') $integration -Force' in (ROOT / 'build-smoothaf.ps1').read_text(encoding='utf-8')
+    assert 'Copy-Item (Join-Path $ProjectRoot \'src\\smoothaf_measure_task.h\') $integration -Force' in (ROOT / 'build-smoothaf.ps1').read_text(encoding='utf-8')
+    assert 'SMOOTHAF_STAGE_LEGACY_EXTREME_CANDIDATE 5' in stage_source
+    assert 'Extreme Move / Travel' in source
+    assert 'SMOOTHAF_STAGE_EXTREME_TRAVEL_MAX 5' in stage_source
+    assert 'SMOOTHAF_STAGE_MEDIUM_CANDIDATE 3' in stage_source
+    assert 'SMOOTHAF_STAGE_FINE_CANDIDATE 2' in stage_source
+    assert 'SMOOTHAF_STAGE_BUDGET_DEFAULT 8' in stage_source
+    assert 'SMOOTHAF_STAGE_BUDGET_EXTENDED 16' in stage_source
+    assert 'MODULE_CONFIG(smoothaf_extreme_step)' in source
+    assert 'MODULE_CONFIG(smoothaf_medium_step)' in source
+    assert 'MODULE_CONFIG(smoothaf_fine_step)' in source
+    assert 'MODULE_CONFIG(smoothaf_adaptive_stages)' in source
+    assert 'Adaptive Stages' in source
+    assert 'smoothaf_stage_select' in implementation
+    assert 'HOLD' in stage_source and 'REACQUIRE' in stage_source
     assert 'MODULE_CONFIG(smoothaf_test_direction)' in source
     assert re.search(r"struct smoothaf_telemetry\s*\{", (ROOT / "src" / "smoothaf_diagnostics.h").read_text())
 
@@ -332,6 +364,15 @@ def test_production_menu_and_task_start_paths():
     assert "smoothaf_task_exited = 0;" not in lock_failure
     assert "return 0;" in lock_failure
     assert "smoothaf_task_create_failed(&smoothaf_task_running" in start_task
+    measure_task = source.split(
+        "static void smoothaf_measure_task(void)\n{", 1
+    )[1].split("static uint32_t smoothaf_d1_cadence_value", 1)[0]
+    assert "smoothaf_measure_task_block_reason" in measure_task
+    measure_task_adapter = source.split(
+        "static int smoothaf_measure_task_block_reason(void *context)", 1
+    )[1].split("static void smoothaf_measure_task(void)", 1)[0]
+    assert "smoothaf_measure_block_reason(1)" in measure_task_adapter
+    assert "smoothaf_measure_block_reason(0)" not in measure_task_adapter
     assert "smoothaf_task_running = 0;" not in start_task
     assert "smoothaf_task_exited = 1;" not in start_task
     assert start_task.index("smoothaf_task_reserve(") < start_task.index(

@@ -2,12 +2,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / "src" / "smoothaf_d1.h"
-DOC = ROOT / "docs" / "B2-D1.md"
+DOC_CANDIDATES = (
+    ROOT / "docs" / "B2-D1.md",
+    ROOT / "docs" / "dev" / "B2-D1.md",
+)
 
 
 def main():
     text = HEADER.read_text(encoding="utf-8")
-    doc = DOC.read_text(encoding="utf-8")
+    doc_path = next((path for path in DOC_CANDIDATES if path.is_file()), None)
+    assert doc_path is not None, "B2-D1 report is missing"
+    doc = doc_path.read_text(encoding="utf-8")
     required_header = (
         "SMOOTHAF_D1_MAX_SAMPLES 30u",
         "SMOOTHAF_D1_OWNER_D1",
