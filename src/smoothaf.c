@@ -2305,11 +2305,11 @@ static void smoothaf_monitor_task(void)
     int result_processed;
     int gate_reason;
     int safety_reason;
-    int command_direction;
-    int command_step;
+    int command_direction = 0;
+    int command_step = 0;
     int adapter_continue;
-    int recovery_direction;
-    int recovery_step;
+    int recovery_direction = 0;
+    int recovery_step = 0;
     int recovery_active;
     int auto_probe_measurement;
     int result_due;
