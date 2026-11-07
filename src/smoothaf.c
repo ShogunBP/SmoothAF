@@ -411,7 +411,6 @@ static size_t smoothaf_episode_summary_page;
 static size_t smoothaf_episode_summary_seen_count;
 static struct smoothaf_monitor smoothaf_monitor;
 static struct smoothaf_vlog_af smoothaf_vlog_af;
-static volatile int smoothaf_vlog_af_mode = SMOOTHAF_VLOG_AF_OFF;
 static volatile int smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
 static volatile int smoothaf_monitor_task_requested;
 static volatile int smoothaf_monitor_deinit;
@@ -3033,7 +3032,7 @@ static void smoothaf_monitor_task(void)
             (!smoothaf_vlog_direction_auto_selected() ||
              smoothaf_vlog_af.auto_probe_done) &&
             smoothaf_far_focus_recovery &&
-            smoothaf_recovery_should_start(smoothaf_enabled, sample.score)
+            smoothaf_recovery_should_start(smoothaf_enabled, sample.score))
         {
             smoothaf_episode_begin_recovery(&smoothaf_vlog_af, sample.score,
                                             smoothaf_vlog_af.direction);
