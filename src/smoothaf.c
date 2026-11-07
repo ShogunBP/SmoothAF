@@ -2926,6 +2926,7 @@ static void smoothaf_monitor_task(void)
                                                  (int8_t)smoothaf_vlog_af.direction,
                                                  (uint8_t)smoothaf_vlog_af.command_step,
                                                  0, 0, 0);
+                }
             }
             else if ((safety_reason = smoothaf_block_reason()) != 0)
             {

@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$TestOnly,
+    [switch]$ArmVerify,
     [switch]$Clean,
     [switch]$Release,
     [string]$LegacyRoot = $env:SMOOTHAF_LEGACY_ROOT,
@@ -10,7 +11,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ($TestOnly -and ($Clean -or $Release)) { throw 'Incompatible options: -TestOnly cannot be combined with -Clean or -Release.' }
+if ($TestOnly -and ($ArmVerify -or $Clean -or $Release)) { throw 'Incompatible options: -TestOnly cannot be combined with -ArmVerify, -Clean or -Release.' }
+if ($ArmVerify -and ($Clean -or $Release)) { throw 'Incompatible options: -ArmVerify cannot be combined with -Clean or -Release.' }
 if ($Clean -and $Release) { throw 'Incompatible options: -Clean cannot be combined with -Release.' }
 
 $ProjectRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
@@ -18,6 +20,8 @@ $Dockerfile = Join-Path $ProjectRoot 'docker\Dockerfile'
 $Image = 'smoothaf-legacy-build:bookworm'
 $OutputRoot = Join-Path $ProjectRoot 'artifacts'
 $ModulePath = Join-Path $OutputRoot 'v0.8\smoothaf.mo'
+$ArmVerifyRoot = Join-Path $OutputRoot 'arm-verify'
+$ArmVerifyModulePath = Join-Path $ArmVerifyRoot 'smoothaf.mo'
 $ShortCommit = (& git -c core.autocrlf=true -C $ProjectRoot rev-parse --short=12 HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($ShortCommit)) { throw 'Unable to determine source commit for Build ID.' }
 $Dirty = (& git -c core.autocrlf=true -C $ProjectRoot status --porcelain)
@@ -68,6 +72,62 @@ Run-Docker @('build', '-t', $Image, '-f', $Dockerfile, $ProjectRoot)
 if ($TestOnly) {
     $mount = "type=bind,source=$ProjectRoot,target=/src"
     Run-Docker @('run', '--rm', '--mount', $mount, '--workdir', '/tmp', $Image, 'sh', '-c', 'gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_runtime /src/tests/test_smoothaf_runtime.c && /tmp/test_smoothaf_runtime && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_d1 /src/tests/test_smoothaf_d1.c && /tmp/test_smoothaf_d1 && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_production_seams /src/tests/test_smoothaf_production_seams.c && /tmp/test_smoothaf_production_seams && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_core /src/tests/test_smoothaf_core.c && /tmp/test_smoothaf_core && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_algorithm /src/tests/test_smoothaf_algorithm.c && /tmp/test_smoothaf_algorithm && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_monitor /src/tests/test_smoothaf_monitor.c && /tmp/test_smoothaf_monitor && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_episode /src/tests/test_smoothaf_episode.c && /tmp/test_smoothaf_episode && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_diagnostics /src/tests/test_smoothaf_diagnostics.c && /tmp/test_smoothaf_diagnostics && gcc -std=c99 -Wall -Wextra -Werror -O2 -I/src/src -o /tmp/test_smoothaf_observability /src/tests/test_smoothaf_observability.c /src/src/smoothaf_observability.c && /tmp/test_smoothaf_observability && gcc -std=c99 -Wall -Wextra -Werror -O2 -I/src/src -o /tmp/test_smoothaf_observability_wire /src/tests/test_smoothaf_observability_wire.c /src/src/smoothaf_observability.c && python3 -B /src/tests/check_smoothaf_observability_wire.py /tmp/test_smoothaf_observability_wire && gcc -std=c99 -Wall -Wextra -Werror -O2 -I/src/src -o /tmp/test_smoothaf_observability_identity /src/tests/test_smoothaf_observability_identity.c /src/src/smoothaf_observability.c && /tmp/test_smoothaf_observability_identity && gcc -std=c99 -Wall -Wextra -O2 -pthread -DSMOOTHAF_HOST_TEST -I/src/src -o /tmp/test_smoothaf_logger /src/tests/test_smoothaf_logger.c /src/src/smoothaf_logger.c /src/src/smoothaf_logger_fio.c && /tmp/test_smoothaf_logger && gcc -std=c99 -Wall -Wextra -Werror -O2 -DSMOOTHAF_HOST_TEST -I/src/src -o /tmp/test_smoothaf_logger_tsv /src/tests/test_smoothaf_logger_tsv.c /src/src/smoothaf_logger.c /src/src/smoothaf_logger_fio.c && /tmp/test_smoothaf_logger_tsv > /tmp/smoothaf_c_tsv.log && python3 -B /src/tests/check_smoothaf_logger_tsv.py /tmp/smoothaf_c_tsv.log && gcc -std=c99 -Wall -Wextra -O2 -I/src/src -o /tmp/test_smoothaf_fio_layout /src/tests/test_smoothaf_fio_layout.c && /tmp/test_smoothaf_fio_layout && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/benchmark_smoothaf /src/tests/benchmark_smoothaf.c && /tmp/benchmark_smoothaf && python3 -B /src/tests/test_smoothaf_menu_regression.py && python3 -B /src/tests/test_smoothaf_loader_contract.py && python3 -B /src/tests/test_smoothaf_log_fixtures.py && python3 -B /src/tests/test_smoothaf_b1.py && python3 -B /src/tests/test_smoothaf_b2a.py --out /src/tests/fixtures/SMTH001.b2a.out && python3 -B /src/tests/test_smoothaf_d1.py')
+    exit 0
+}
+
+if ($ArmVerify) {
+    if ([string]::IsNullOrWhiteSpace($LegacyRoot)) { throw 'Set -LegacyRoot to a compatible Magic Lantern Legacy Lua Fix tree.' }
+    if ([string]::IsNullOrWhiteSpace($SymbolSource)) { throw 'Set -SymbolSource to the private 600D_102.SYM file.' }
+    if (-not (Test-Path -LiteralPath $LegacyRoot -PathType Container)) { throw "Legacy tree not found: $LegacyRoot" }
+    if (-not (Test-Path -LiteralPath $SymbolSource -PathType Leaf)) { throw "Symbol table not found: $SymbolSource" }
+
+    $stage = Join-Path ([IO.Path]::GetTempPath()) ('smoothaf-arm-verify-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    try {
+        $legacyStage = Join-Path $stage 'legacy'
+        Copy-Item -LiteralPath $LegacyRoot -Destination $legacyStage -Recurse -Force
+        $integration = Join-Path $legacyStage 'modules\smoothaf'
+        New-Item -ItemType Directory -Path $integration -Force | Out-Null
+        $sourceFiles = @(
+            'smoothaf.c', 'smoothaf_core.h', 'smoothaf_algorithm.h', 'smoothaf_direction.h',
+            'smoothaf_recovery.h', 'smoothaf_build_id.h', 'smoothaf_logger.h', 'smoothaf_logger.c',
+            'smoothaf_observability.h', 'smoothaf_observability.c', 'smoothaf_logger_fio.h',
+            'smoothaf_logger_fio.c', 'smoothaf_menu_toggle.h', 'smoothaf_task_lifecycle.h',
+            'smoothaf_d1.h', 'smoothaf_stage.h', 'smoothaf_measurement.h', 'smoothaf_measure_task.h',
+            'smoothaf_diagnostics.h', 'smoothaf_monitor.h', 'smoothaf_episode.h'
+        )
+        foreach ($sourceFile in $sourceFiles) {
+            Copy-Item (Join-Path $ProjectRoot ("src\$sourceFile")) $integration -Force
+        }
+        Copy-Item (Join-Path $ProjectRoot 'integration\Makefile') $integration -Force
+        Copy-Item (Join-Path $ProjectRoot 'integration\README.rst') $integration -Force
+        Copy-Item (Join-Path $ProjectRoot 'docker\generate-strings.py') $integration -Force
+        Copy-Item (Join-Path $ProjectRoot 'docker\checkdep_py3.py') (Join-Path $legacyStage 'modules') -Force
+        $buildId = "${ShortCommit}${BuildSuffix}-600D.102-obs-on"
+        Set-Content -LiteralPath (Join-Path $integration 'smoothaf_build_id.h') -Value @(
+            '#ifndef SMOOTHAF_BUILD_ID_H', '#define SMOOTHAF_BUILD_ID_H',
+            "#define SMOOTHAF_BUILD_ID `"$buildId`"",
+            '#define SMOOTHAF_BUILD_CONFIG "600D.102"',
+            'static inline const char *smoothaf_build_id_value(void)', '{',
+            '    return SMOOTHAF_BUILD_ID;', '}', '#endif'
+        ) -Encoding ascii
+        Copy-Item -LiteralPath $SymbolSource -Destination (Join-Path $legacyStage 'platform\600D.102\magiclantern.sym') -Force
+        $mount = "type=bind,source=$stage,target=/src"
+        Run-Docker @('run', '--rm', '--mount', $mount, '--workdir', '/src/legacy/modules/smoothaf', $Image, 'sh', '-c', 'make clean all PYTHON=python3 V=1 CFLAG_USER=-DSMOOTHAF_OBSERVABILITY_ENABLED=1')
+        $built = Join-Path $integration 'smoothaf.mo'
+        if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw 'ARM verification completed without producing smoothaf.mo.' }
+        New-Item -ItemType Directory -Path $ArmVerifyRoot -Force | Out-Null
+        Copy-Item -LiteralPath $built -Destination $ArmVerifyModulePath -Force
+        $bytes = [IO.File]::ReadAllBytes($ArmVerifyModulePath)
+        $sha = ([BitConverter]::ToString(([Security.Cryptography.SHA256]::Create().ComputeHash($bytes))).Replace('-', '').ToLowerInvariant())
+        Write-Output "ARM_VERIFY_SIZE=$($bytes.Length)"
+        Write-Output "ARM_VERIFY_SHA256=$sha"
+        Write-Output "ARM_VERIFY_BUILD_ID=$buildId"
+        Write-Output 'ARM_VERIFY=PASS'
+    }
+    finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    }
     exit 0
 }
 
