@@ -49,7 +49,7 @@ def test_menu_shape_and_lifecycle():
     assert source.count('CONFIG_INT(') == 31
     assert source.count('MODULE_CONFIG(') == 31
     assert 'smoothaf_overlay_enabled = smoothaf_overlay_enabled ? 1 : 0;' in source
-    assert 'smoothaf_overlay_enabled = 0;' in source
+    assert 'smoothaf_overlay_deinitializing = 1;' in source
 
     operation = menu.split('{ .name = "AF Operation"', 1)[1].split('    { .name = "Monitoring"', 1)[0]
     for name in ('"Mode"', '"AF Mode"', '"Operation Status"', '"Episode Status"'):

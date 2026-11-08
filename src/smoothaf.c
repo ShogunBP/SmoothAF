@@ -276,8 +276,11 @@ static volatile int smoothaf_af_last_terminal_reason = SMOOTHAF_VLOG_AF_RESULT_N
 static volatile int smoothaf_af_last_terminal_reason_is_block;
 static volatile int smoothaf_af_last_terminal_reason_domain;
 static volatile struct smoothaf_af_overlay_snapshot smoothaf_af_overlay_snapshot;
+static volatile int smoothaf_af_overlay_writer_lock;
+static volatile int smoothaf_overlay_inflight;
 static volatile int smoothaf_overlay_visible;
 static volatile int smoothaf_overlay_deinitializing;
+static uint32_t smoothaf_overlay_last_snapshot_ms;
 static uint32_t smoothaf_overlay_last_draw_ms;
 static uint32_t smoothaf_overlay_last_sequence;
 static int smoothaf_overlay_last_safe;
@@ -486,10 +489,12 @@ static int smoothaf_search_direction = -1;
 
 static void smoothaf_persist_log_adaptive_state(uint32_t now, uint8_t reason);
 static void smoothaf_overlay_poll(void);
+static const char *smoothaf_overlay_controller_name(int state);
 
 static void smoothaf_af_overlay_publish(int current_block)
 {
     volatile struct smoothaf_af_overlay_snapshot *snapshot = &smoothaf_af_overlay_snapshot;
+    uint32_t old_irq;
     int selected = smoothaf_controller_selection;
     int effective = smoothaf_adaptive_stages_active
                   ? SMOOTHAF_CONTROLLER_ADAPTIVE
@@ -500,8 +505,17 @@ static void smoothaf_af_overlay_publish(int current_block)
                         : (smoothaf_vlog_algorithm_active == SMOOTHAF_ALGORITHM_ADAPTIVE_HC
                            ? SMOOTHAF_CONTROLLER_ADAPTIVE_HC
                            : SMOOTHAF_CONTROLLER_NORMAL_AF)));
-    uint32_t sequence = snapshot->sequence;
+    uint32_t sequence;
+    old_irq = cli();
+    if (smoothaf_af_overlay_writer_lock)
+    {
+        sei(old_irq);
+        return;
+    }
+    smoothaf_af_overlay_writer_lock = 1;
+    sequence = snapshot->sequence;
     snapshot->sequence = sequence + 1u;
+    sei(old_irq);
     snapshot->enabled = smoothaf_enabled ? 1 : 0;
     snapshot->controller = smoothaf_vlog_af.algorithm;
     snapshot->selected_controller = selected;
@@ -542,6 +556,9 @@ static void smoothaf_af_overlay_publish(int current_block)
     snapshot->episode_id = smoothaf_af_episode_id;
     snapshot->valid = 1;
     snapshot->sequence = sequence + 2u;
+    old_irq = cli();
+    smoothaf_af_overlay_writer_lock = 0;
+    sei(old_irq);
 }
 
 static void smoothaf_af_publish_current_block(int reason)
@@ -2260,6 +2277,7 @@ static int smoothaf_move_with_step(int direction, int step)
             smoothaf_af_episode_technical_block_reason = reason;
             smoothaf_last_error = 1;
             smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_FAILED;
+            smoothaf_af_overlay_publish(smoothaf_af_current_block);
             smoothaf_af_last_result_valid = 0;
             smoothaf_log_event_extended(SMOOTHAF_LOG_ABORT, reason, direction,
                                         step, 0, 0);
@@ -2267,6 +2285,7 @@ static int smoothaf_move_with_step(int direction, int step)
         }
         smoothaf_status = SMOOTHAF_STATUS_MOVING;
         smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_MOVING;
+        smoothaf_af_overlay_publish(smoothaf_af_current_block);
         smoothaf_last_lens_called = 1;
         smoothaf_vlog_af.last_lens_start_ms = (uint32_t)get_ms_clock();
         if (smoothaf_vlog_af.lens_attempts != UINT32_MAX)
@@ -2367,6 +2386,7 @@ static int smoothaf_move_with_step(int direction, int step)
     }
     smoothaf_physical_movement_state = result ? SMOOTHAF_MOVEMENT_COMPLETE
                                                : SMOOTHAF_MOVEMENT_FAILED;
+    smoothaf_af_overlay_publish(smoothaf_af_current_block);
     /* lens_focus() returning nonzero means the Canon call was accepted.  It
      * does not confirm that the image score improved; that is measured later. */
     smoothaf_af_last_result_valid = result ? 1 : 0;
@@ -2384,6 +2404,7 @@ static int smoothaf_move_with_step(int direction, int step)
     {
         smoothaf_af_episode_lens_return = result;
         smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_FAILED;
+        smoothaf_af_overlay_publish(smoothaf_af_current_block);
         reason = smoothaf_block_reason();
         if (reason) smoothaf_last_block = reason;
         smoothaf_last_error = 1;
@@ -2958,6 +2979,7 @@ static void smoothaf_monitor_task(void)
                     smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_TIMEOUT,
                                           SMOOTHAF_VLOG_AF_BLOCK_NONE);
                     smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_FAILED;
+                    smoothaf_af_overlay_publish(smoothaf_af_current_block);
                 }
             }
             else if (post_move_lighting)
@@ -2990,6 +3012,7 @@ static void smoothaf_monitor_task(void)
                 smoothaf_af_decision_relation = 0;
                 smoothaf_vlog_af_abort_environmental(&smoothaf_vlog_af, completed);
                 smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_COMPLETE;
+                smoothaf_af_overlay_publish(smoothaf_af_current_block);
                 smoothaf_episode_event(SMOOTHAF_EPISODE_EVENT_POST_MOVE,
                     SMOOTHAF_EPISODE_RESULT_UNCERTAIN, sample.score,
                     smoothaf_vlog_af.best, sample.confident,
@@ -3009,6 +3032,7 @@ static void smoothaf_monitor_task(void)
                 smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN,
                                       SMOOTHAF_VLOG_AF_BLOCK_NONE);
                 smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_FAILED;
+                smoothaf_af_overlay_publish(smoothaf_af_current_block);
             }
             else
             {
@@ -3258,6 +3282,7 @@ static void smoothaf_monitor_task(void)
                                        smoothaf_vlog_af.last_command_ms,
                                        completed);
                 smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_COMPLETE;
+                smoothaf_af_overlay_publish(smoothaf_af_current_block);
                 smoothaf_af_post_move_valid = 1;
                 smoothaf_af_episode_reason = smoothaf_vlog_af.episode_result;
                 smoothaf_af_episode_result = smoothaf_vlog_af.episode_result;
@@ -3430,6 +3455,7 @@ static void smoothaf_monitor_task(void)
             else
             {
                 smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_FAILED;
+                smoothaf_af_overlay_publish(smoothaf_af_current_block);
                 smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_TIMEOUT,
                                       SMOOTHAF_VLOG_AF_BLOCK_NONE);
             }
@@ -4253,9 +4279,11 @@ static void smoothaf_search_task(void)
         smoothaf_last_error = 1;
 done:
     smoothaf_last_time = (int)((uint32_t)get_ms_clock() - start);
+    smoothaf_af_overlay_publish(SMOOTHAF_VLOG_AF_BLOCK_NONE);
     if (result == SMOOTHAF_RESULT_LENS_ERROR || result == SMOOTHAF_RESULT_MEASURE_ERROR ||
         result == SMOOTHAF_RESULT_ERROR)
         smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_FAILED;
+    smoothaf_af_overlay_publish(SMOOTHAF_VLOG_AF_BLOCK_NONE);
     smoothaf_log_event_extended(SMOOTHAF_LOG_TASK_END, result,
                                 smoothaf_last_best, smoothaf_last_focus_pos,
                                 smoothaf_last_commands, smoothaf_last_reversals);
@@ -5015,8 +5043,8 @@ static void smoothaf_overlay_draw(void)
     uint8_t *vram;
     if (!smoothaf_af_overlay_snapshot_copy(&smoothaf_af_overlay_snapshot, &snapshot))
         return;
-    selected = smoothaf_controller_name_for(snapshot.selected_controller);
-    effective = smoothaf_controller_name_for(snapshot.effective_controller);
+    selected = smoothaf_overlay_controller_name(snapshot.selected_controller);
+    effective = smoothaf_overlay_controller_name(snapshot.effective_controller);
     mode = snapshot.operation_mode == SMOOTHAF_OPERATION_EPISODE ? "EPISODE" : "AUTO";
     state = smoothaf_overlay_state_name(&snapshot);
     step = snapshot.step_valid ? "STEP" : "STEP--";
@@ -5033,7 +5061,7 @@ static void smoothaf_overlay_draw(void)
         bmp_printf(FONT_SMALL, SMOOTHAF_OVERLAY_X + 5, SMOOTHAF_OVERLAY_Y + 4,
                    "SmoothAF %s", snapshot.enabled ? "ON" : "OFF");
         bmp_printf(FONT_SMALL, SMOOTHAF_OVERLAY_X + 5, SMOOTHAF_OVERLAY_Y + 16,
-                   "%.10s/%.10s%s %s", selected, effective,
+                   "%.7s/%.7s%s %.7s", selected, effective,
                    snapshot.controller_pending ? " P" : "", mode);
         bmp_printf(FONT_SMALL, SMOOTHAF_OVERLAY_X + 5, SMOOTHAF_OVERLAY_Y + 28,
                    "AF %.12s", state);
@@ -5056,13 +5084,53 @@ static void smoothaf_overlay_draw(void)
     smoothaf_overlay_last_sequence = snapshot.sequence;
 }
 
+static int smoothaf_overlay_enter(void)
+{
+    uint32_t old_irq = cli();
+    if (smoothaf_overlay_deinitializing)
+    {
+        sei(old_irq);
+        return 0;
+    }
+    smoothaf_overlay_inflight++;
+    sei(old_irq);
+    return 1;
+}
+
+static void smoothaf_overlay_leave(void)
+{
+    uint32_t old_irq = cli();
+    if (smoothaf_overlay_inflight > 0) smoothaf_overlay_inflight--;
+    sei(old_irq);
+}
+
+static const char *smoothaf_overlay_controller_name(int state)
+{
+    switch (state)
+    {
+        case SMOOTHAF_CONTROLLER_CLASSIC_VLOG: return "CLASSIC";
+        case SMOOTHAF_CONTROLLER_LEGACY_HC: return "LEGACY";
+        case SMOOTHAF_CONTROLLER_ADAPTIVE_HC: return "ADAPTHC";
+        case SMOOTHAF_CONTROLLER_NORMAL_AF: return "NORMAL";
+        default: return "SMART";
+    }
+}
+
 static void smoothaf_overlay_poll(void)
 {
     struct smoothaf_overlay_gate gate;
     uint8_t *vram;
     uint32_t now;
     int safe;
-    if (smoothaf_overlay_deinitializing) return;
+    if (!smoothaf_overlay_enter()) return;
+    /* Refresh the read-only producer contract from the callback context too;
+     * this bounds presentation staleness even when no gate transition occurs. */
+    now = (uint32_t)get_ms_clock();
+    if ((uint32_t)(now - smoothaf_overlay_last_snapshot_ms) >= SMOOTHAF_OVERLAY_PERIOD_MS)
+    {
+        smoothaf_af_overlay_publish(smoothaf_af_current_block);
+        smoothaf_overlay_last_snapshot_ms = now;
+    }
     gate.preference_enabled = smoothaf_overlay_enabled ? 1 : 0;
     gate.liveview = lv ? 1 : 0;
     gate.liveview_paused = lv_paused ? 1 : 0;
@@ -5078,6 +5146,7 @@ static void smoothaf_overlay_poll(void)
     {
         smoothaf_overlay_request_repaint();
         smoothaf_overlay_last_safe = 0;
+        smoothaf_overlay_leave();
         return;
     }
     now = (uint32_t)get_ms_clock();
@@ -5085,11 +5154,15 @@ static void smoothaf_overlay_poll(void)
             now, smoothaf_overlay_last_draw_ms,
             smoothaf_overlay_last_preference != smoothaf_overlay_enabled ||
             smoothaf_overlay_last_sequence != smoothaf_af_overlay_snapshot.sequence))
+    {
+        smoothaf_overlay_leave();
         return;
+    }
     smoothaf_overlay_last_draw_ms = now;
     smoothaf_overlay_last_safe = 1;
     smoothaf_overlay_last_preference = smoothaf_overlay_enabled;
     smoothaf_overlay_draw();
+    smoothaf_overlay_leave();
 }
 
 static MENU_UPDATE_FUNC(smoothaf_overlay_enable_update)
@@ -6872,6 +6945,7 @@ static unsigned int smoothaf_init(void)
     smoothaf_overlay_enabled = smoothaf_overlay_enabled ? 1 : 0;
     smoothaf_overlay_visible = 0;
     smoothaf_overlay_deinitializing = 0;
+    smoothaf_overlay_last_snapshot_ms = 0;
     smoothaf_overlay_last_draw_ms = 0;
     smoothaf_overlay_last_sequence = 0;
     smoothaf_overlay_last_safe = 0;
@@ -7007,10 +7081,16 @@ static unsigned int smoothaf_deinit(void)
 {
     int i;
     smoothaf_overlay_deinitializing = 1;
-    smoothaf_overlay_enabled = 0;
     smoothaf_overlay_request_repaint();
     smoothaf_monitor_deinit = 1;
     smoothaf_task_stop_requested = 1;
+    for (i = 0; i < SMOOTHAF_DEINIT_WAIT_MS / 10 &&
+         smoothaf_overlay_inflight; i++) msleep(10);
+    if (smoothaf_overlay_inflight)
+    {
+        smoothaf_last_error = 1;
+        smoothaf_last_block = SMOOTHAF_BLOCK_CANCELLED;
+    }
     smoothaf_d1_gate_signal_stop_urgent(&smoothaf_d1_gate);
     smoothaf_fio_shutdown_requested = 0;
     smoothaf_cancel_pending_measure();
@@ -7062,7 +7142,7 @@ static unsigned int smoothaf_deinit(void)
         smoothaf_last_block = SMOOTHAF_BLOCK_CANCELLED;
     }
 
-    if (smoothaf_is_task_running() || !smoothaf_task_exited ||
+    if (smoothaf_overlay_inflight || smoothaf_is_task_running() || !smoothaf_task_exited ||
         (smoothaf_fio_task_created && !smoothaf_fio_task_exited))
         return 1;
     menu_remove("SmoothAF", smoothaf_menu, COUNT(smoothaf_menu));
