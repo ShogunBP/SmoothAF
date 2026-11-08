@@ -49,7 +49,7 @@ static inline const char *smoothaf_stage_name(int stage)
 /* Adaptive Stages owns an independent integer budget.  The persisted key was
  * already a value (8 or 16), rather than a choice index, so those historical
  * values remain unchanged while the menu now exposes the complete range. */
-#define SMOOTHAF_STAGE_BUDGET_MIN 4
+#define SMOOTHAF_STAGE_BUDGET_MIN 1
 #define SMOOTHAF_STAGE_BUDGET_DEFAULT 8
 #define SMOOTHAF_STAGE_BUDGET_EXTENDED 16
 #define SMOOTHAF_STAGE_BUDGET_MAX SMOOTHAF_STAGE_BUDGET_EXTENDED

@@ -592,9 +592,33 @@ static void test_adaptive_stage_steps_are_independent(void)
           "Adaptive OFF preserves the historical Vlog Step fallback");
 }
 
+static void test_budget_normalization_and_ceiling(void)
+{
+    struct smoothaf_vlog_af af;
+    const int budgets[] = { 1, 2, 3, 4, 8, 16 };
+    size_t i;
+    CHECK(SMOOTHAF_VLOG_AF_MAX_COMMANDS == 16 &&
+          SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS == 28,
+          "composed command ceiling is 16 plus 4 AUTO plus 8 recovery");
+    for (i = 0; i < sizeof(budgets) / sizeof(budgets[0]); ++i)
+    {
+        smoothaf_vlog_af_init(&af);
+        smoothaf_vlog_af_set_episode_limit(&af, budgets[i]);
+        smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+        smoothaf_episode_configure_adaptive(&af, 1, 1, 1, 1, 5, 2, 1, 3,
+                                            budgets[i]);
+        CHECK(af.adaptive_budget_snapshot == budgets[i] &&
+              smoothaf_vlog_af_algorithm_command_limit(&af) == (uint32_t)budgets[i],
+              "valid adaptive budget is snapshotted and enforced");
+    }
+    CHECK(smoothaf_stage_effective_budget(0) == SMOOTHAF_STAGE_BUDGET_DEFAULT &&
+          smoothaf_stage_effective_budget(17) == SMOOTHAF_STAGE_BUDGET_DEFAULT,
+          "invalid adaptive values normalize to the default");
+}
+
 static void test_adaptive_budget_trace(void)
 {
-    const int budgets[] = { 4, 5, 8, 12, 15, 16 };
+    const int budgets[] = { 1, 2, 3, 4, 5, 8, 12, 15, 16 };
     size_t budget_index;
 
     for (budget_index = 0;
@@ -644,7 +668,7 @@ static void test_adaptive_budget_trace(void)
         }
 
         CHECK(commands == budgets[budget_index],
-              "adaptive trace terminates at the selected 4..16 budget");
+              "adaptive trace terminates at the selected 1..16 budget");
         CHECK(af.adaptive_budget_snapshot == budgets[budget_index],
               "adaptive episode retains its configured budget snapshot");
         /* Simulate a menu edit after the episode was latched. */
@@ -884,9 +908,8 @@ static void test_extreme_budget_comparison(void)
              SMOOTHAF_STAGE_BUDGET_DEFAULT);
     sim_init(&extended, SMOOTHAF_ALGORITHM_LEGACY_HC, 20, 1,
              SMOOTHAF_STAGE_BUDGET_EXTENDED);
-    /* The production menu remains capped at 12.  This host-only comparison
-     * deliberately widens the simulator's local algorithm allowance so the
-     * alternate 16-command experiment is measurable without changing it. */
+    /* This host-only comparison widens the local algorithm allowance so the
+     * alternate 16-command experiment is measurable independently. */
     extended.budget_override = 1;
     extended.af.episode_limit = SMOOTHAF_STAGE_BUDGET_EXTENDED;
     extended.af.algorithm_command_limit = SMOOTHAF_STAGE_BUDGET_EXTENDED;
@@ -909,7 +932,7 @@ static void test_fixed_deadline_and_limits(void)
 {
     struct episode_sim sim;
     uint32_t deadline;
-    int limits[] = { 4, 6, 8, 12 };
+    int limits[] = { 1, 4, 8, 12, 16 };
     size_t i;
 
     sim_init(&sim, SMOOTHAF_ALGORITHM_LEGACY_HC, 2, 1, 8);
@@ -931,7 +954,7 @@ static void test_fixed_deadline_and_limits(void)
         smoothaf_vlog_af_init(&sim.af);
         smoothaf_vlog_af_set_episode_limit(&sim.af, limits[i]);
         CHECK(smoothaf_vlog_af_algorithm_command_limit(&sim.af) ==
-              (uint32_t)limits[i], "configured 4/6/8/12 budget is preserved");
+              (uint32_t)limits[i], "configured 1..16 budget is preserved");
     }
 }
 
@@ -969,7 +992,11 @@ static void test_recovery_with_physical_trace(void)
           "recovery requires a representative score at the returned best");
     CHECK(sim.af.commands <= SMOOTHAF_RECOVERY_MAX_COMMANDS,
           "recovery physical commands remain bounded");
-    smoothaf_vlog_af_reserve_recovery(&sim.af, 0);
+    CHECK(sim.af.recovery_reserved_commands &&
+          smoothaf_vlog_af_episode_command_limit(&sim.af) ==
+              12 + SMOOTHAF_RECOVERY_MAX_COMMANDS,
+          "completed recovery remains accounted in the composed episode ceiling");
+    smoothaf_vlog_af_stop(&sim.af);
     CHECK(!sim.af.recovery_reserved_commands,
           "recovery reservation is cleared at terminal cleanup");
 }
@@ -1060,6 +1087,7 @@ int main(void)
     test_adaptive_score_ownership();
     test_adaptive_stage_command_selection();
     test_adaptive_stage_steps_are_independent();
+    test_budget_normalization_and_ceiling();
     test_adaptive_budget_trace();
     test_adaptive_hunting_trace();
     test_adaptive_convergence_hold_and_reacquire();

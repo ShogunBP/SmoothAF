@@ -71,7 +71,7 @@
 /* The menu limit applies to the selected algorithm.  AUTO is a bounded
  * pre-search and has its own allowance; the sum remains capped absolutely. */
 #define SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT 4
-#define SMOOTHAF_VLOG_AF_MAX_COMMANDS   12
+#define SMOOTHAF_VLOG_AF_MAX_COMMANDS   16
 #define SMOOTHAF_VLOG_AF_MAX_RECOVERY_COMMANDS SMOOTHAF_RECOVERY_MAX_COMMANDS
 #define SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS \
     (SMOOTHAF_VLOG_AF_MAX_COMMANDS + SMOOTHAF_AUTO_MAX_COMMANDS + \
@@ -744,11 +744,14 @@ static inline uint32_t smoothaf_vlog_af_episode_command_limit(
     const struct smoothaf_vlog_af *af)
 {
     uint32_t algorithm = af->adaptive_enabled &&
-                         af->adaptive_budget_snapshot >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+                         af->adaptive_budget_snapshot >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                         af->adaptive_budget_snapshot <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                        ? (uint32_t)af->adaptive_budget_snapshot
-                       : (af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+                       : (af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                          af->algorithm_command_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                           ? af->algorithm_command_limit
-                          : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+                          : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                             af->episode_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                              ? (uint32_t)af->episode_limit
                              : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT));
     uint32_t probe = af->auto_probe_enabled ? SMOOTHAF_AUTO_MAX_COMMANDS : 0;
@@ -769,11 +772,14 @@ static inline uint32_t smoothaf_vlog_af_session_command_limit_for(
     const struct smoothaf_vlog_af *af, int auto_probe_enabled)
 {
     uint32_t limit = af->adaptive_enabled &&
-                     af->adaptive_budget_snapshot >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+                     af->adaptive_budget_snapshot >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                     af->adaptive_budget_snapshot <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                    ? (uint32_t)af->adaptive_budget_snapshot
-                   : (af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+                   : (af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                      af->algorithm_command_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                       ? af->algorithm_command_limit
-                      : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+                      : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                         af->episode_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                          ? (uint32_t)af->episode_limit
                          : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT));
     if (auto_probe_enabled) limit += SMOOTHAF_AUTO_MAX_COMMANDS;
@@ -796,12 +802,14 @@ static inline uint32_t smoothaf_vlog_af_algorithm_command_limit(
      * non-adaptive paths continue to use the historical menu limit. */
     if (af->adaptive_enabled && af->adaptive_budget_snapshot >=
         SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT)
-        return af->adaptive_budget_snapshot <= SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS
+        return af->adaptive_budget_snapshot <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
              ? (uint32_t)af->adaptive_budget_snapshot
-             : SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS;
-    return af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+             : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT;
+    return af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+           af->algorithm_command_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
          ? af->algorithm_command_limit
-         : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+         : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+            af->episode_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
             ? (uint32_t)af->episode_limit
             : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT);
 }
@@ -1331,7 +1339,8 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->episode_limit = limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
                         limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                       ? limit : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT;
-    af->algorithm_command_limit = algorithm_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+    af->algorithm_command_limit = algorithm_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                                  algorithm_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                                 ? algorithm_limit
                                 : (uint32_t)af->episode_limit;
     af->auto_probe_enabled = auto_probe;
@@ -1525,7 +1534,10 @@ static inline void smoothaf_vlog_af_start_continuous_episode(
     af->acquisition_attempt_active = 0;
     af->recovery_reserved_commands = 0;
     af->auto_probe_enabled = auto_probe;
-    af->algorithm_command_limit = algorithm_limit;
+    af->algorithm_command_limit = algorithm_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                                  algorithm_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
+                                ? algorithm_limit
+                                : (uint32_t)af->episode_limit;
     af->episode_limit = limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
                         limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                       ? limit : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT;
@@ -1668,6 +1680,9 @@ static inline int smoothaf_vlog_af_command_block_reason_for(
          effective_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) && !enabled)
         return SMOOTHAF_VLOG_AF_BLOCK_DISABLED;
     if (af->awaiting_result) return SMOOTHAF_VLOG_AF_BLOCK_WAITING_RESULT;
+    if ((af->cooldown_next_episode || af->cooldown_until_ms) &&
+        (int32_t)(now - af->cooldown_until_ms) < 0)
+        return SMOOTHAF_VLOG_AF_BLOCK_COOLDOWN;
     if (af->state != SMOOTHAF_VLOG_AF_PROBING) return SMOOTHAF_VLOG_AF_BLOCK_STATE;
     if (af->command_started && (int32_t)(now - af->deadline_ms) >= 0)
         return SMOOTHAF_VLOG_AF_BLOCK_DEADLINE;
@@ -1679,9 +1694,6 @@ static inline int smoothaf_vlog_af_command_block_reason_for(
     if (!(af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed) &&
         af->session_commands >= smoothaf_vlog_af_session_command_limit(af))
         return SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT;
-    if ((af->cooldown_next_episode || af->cooldown_until_ms) &&
-        (int32_t)(now - af->cooldown_until_ms) < 0)
-        return SMOOTHAF_VLOG_AF_BLOCK_COOLDOWN;
     return SMOOTHAF_VLOG_AF_BLOCK_NONE;
 }
 
@@ -1701,11 +1713,9 @@ static inline int smoothaf_vlog_af_can_command(
 static inline uint32_t smoothaf_vlog_af_commands_available(
     const struct smoothaf_vlog_af *af)
 {
-    uint32_t limit = smoothaf_vlog_af_algorithm_commands_available(af);
     uint32_t probe_limit = smoothaf_vlog_af_episode_command_limit(af);
     uint32_t episode = af->commands < probe_limit
                      ? probe_limit - af->commands : 0;
-    if (af->auto_probe_enabled && af->auto_probe_done) episode = limit;
     uint32_t session;
     if (af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed)
         return episode;

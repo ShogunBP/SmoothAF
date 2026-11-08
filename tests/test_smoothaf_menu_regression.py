@@ -47,8 +47,8 @@ def test_menu_shape_and_lifecycle():
     for name in (
         '"Monitoring"', '"Start AF Episode"', '"AF Direction"', '"AF Metric"',
         '"AF CMD Limit"', '"Adaptive Settings"', '"Non-Adaptive Settings"',
-        '"Session State"', '"AF State"', '"EP Result"', '"EP Lifecycle"',
-        '"No-EP Cancels"',
+        '"Session State"', '"AF State"', '"EP Result"', '"Current Block"',
+        '"Last EP Reason"', '"EP Lifecycle"', '"No-EP Cancels"',
     ):
         assert name in autofocus
     assert 'smoothaf_vlog_episode_limit' in autofocus
@@ -145,8 +145,10 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_measure_task_run(&io, smoothaf_active_metric())' in source
     assert 'smoothaf_stage_effective_budget' in stage_source
     assert 'SMOOTHAF_STAGE_EXTREME_TRAVEL_MAX 5' in stage_source
-    assert 'SMOOTHAF_STAGE_BUDGET_MIN 4' in stage_source
+    assert 'SMOOTHAF_STAGE_BUDGET_MIN 1' in stage_source
     assert 'SMOOTHAF_STAGE_BUDGET_DEFAULT 8' in stage_source
+    assert '"Current Block"' in diagnostics
+    assert '"Last EP Reason"' in diagnostics
     assert 'SMOOTHAF_STAGE_BUDGET_EXTENDED 16' in stage_source
     assert re.search(r"struct smoothaf_telemetry\s*\{", (ROOT / "src" / "smoothaf_diagnostics.h").read_text())
 

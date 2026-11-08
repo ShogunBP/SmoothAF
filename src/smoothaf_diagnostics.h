@@ -102,6 +102,31 @@ struct smoothaf_episode_event
     uint32_t duration_ms;
 };
 
+/* A compact, read-only contract for a future LiveView overlay.  Producers
+ * publish this from the same episode/gate path used by the current menu; the
+ * overlay must never infer a reason from presentation text. */
+struct smoothaf_af_overlay_snapshot
+{
+    int16_t enabled;
+    int16_t controller;
+    int16_t af_mode;
+    int16_t monitoring;
+    int16_t episode_state;
+    int16_t adaptive_stage;
+    int16_t last_step;
+    int16_t commands_used;
+    int16_t command_budget;
+    int16_t terminal_result;
+    int16_t current_block;
+    int16_t current_block_is_command;
+    int16_t current_block_domain;
+    int16_t last_terminal_reason;
+    int16_t last_terminal_reason_is_block;
+    int16_t last_terminal_reason_domain;
+    uint32_t episode_id;
+    uint8_t valid;
+};
+
 struct smoothaf_episode_summary
 {
     uint32_t episode_id;
@@ -125,6 +150,7 @@ struct smoothaf_episode_summary
     int16_t lens_calls;
     int16_t mode;
     int16_t block_reason;
+    int16_t block_reason_domain;
     int16_t cancel_reason;
     int16_t lens_return;
     int16_t post_move_valid;

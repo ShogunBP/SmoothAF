@@ -635,6 +635,10 @@ static void test_continuous_active(void)
     smoothaf_vlog_af_set_episode_limit(&af, 0);
     CHECK(af.episode_limit == SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT,
           "invalid episode limit falls back to the default");
+    smoothaf_vlog_af_set_episode_limit(&af, SMOOTHAF_VLOG_AF_MAX_COMMANDS + 1);
+    CHECK(af.episode_limit == SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT &&
+          af.algorithm_command_limit == SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT,
+          "over-range episode limit falls back to the default");
     smoothaf_vlog_af_set_episode_limit(&af, 1);
     af.state = SMOOTHAF_VLOG_AF_PROBING;
     smoothaf_vlog_af_record_command(&af, 10000);
@@ -1696,7 +1700,7 @@ static void test_controller_lock_is_convergence(void)
 static void test_command_budgets_and_deadline(void)
 {
     struct smoothaf_vlog_af af;
-    int limits[] = { 4, 6, 8, 12 };
+    int limits[] = { 1, 4, 8, 12, 16 };
     size_t i;
 
     for (i = 0; i < sizeof(limits) / sizeof(limits[0]); i++)
@@ -1706,7 +1710,7 @@ static void test_command_budgets_and_deadline(void)
         smoothaf_vlog_af_set_auto_probe(&af, 1);
         smoothaf_vlog_af_set_episode_limit(&af, limits[i]);
         CHECK(smoothaf_vlog_af_algorithm_command_limit(&af) == (uint32_t)limits[i],
-              "configured algorithm command budget is preserved");
+              "configured algorithm command budget is preserved across the 1..16 range");
         CHECK(smoothaf_vlog_af_episode_command_limit(&af) ==
                   (uint32_t)(limits[i] + SMOOTHAF_AUTO_MAX_COMMANDS),
               "AUTO allowance is added to the physical episode budget");
@@ -1834,6 +1838,14 @@ int main(void)
     }
     CHECK(smoothaf_vlog_af_commands_available(&af) == 0,
           "no commands remain after the episode limit");
+    af.auto_probe_enabled = 1;
+    af.auto_probe_done = 1;
+    af.recovery_reserved_commands = 1;
+    CHECK(smoothaf_vlog_af_commands_available(&af) ==
+              SMOOTHAF_AUTO_MAX_COMMANDS + SMOOTHAF_RECOVERY_MAX_COMMANDS,
+          "AUTO completion retains the composed recovery allowance");
+    af.recovery_reserved_commands = 0;
+    af.auto_probe_enabled = 0;
     CHECK(smoothaf_vlog_af_command_block_reason(&af, 1, 1000) ==
           SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT,
           "command diagnostics identify the episode limit");
@@ -1897,9 +1909,12 @@ int main(void)
           "improved result enters cooldown while budget remains");
     CHECK(af.episode_result == SMOOTHAF_VLOG_AF_RESULT_IMPROVED,
           "improvement is distinct from physical movement confirmation");
-    CHECK(SMOOTHAF_VLOG_AF_MAX_COMMANDS == 12 &&
+    CHECK(SMOOTHAF_VLOG_AF_MAX_COMMANDS == 16 &&
+          SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS ==
+              (16 + SMOOTHAF_AUTO_MAX_COMMANDS + SMOOTHAF_RECOVERY_MAX_COMMANDS) &&
+          SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS == 28 &&
           SMOOTHAF_VLOG_AF_MAX_REVERSALS == 1,
-          "local search supports bounded four-to-twelve command budgets");
+          "local search supports bounded one-to-sixteen command budgets plus AUTO/recovery reservations");
     CHECK(af.post_move_score == 1100 && af.score_delta == 100,
           "post-move score and delta are recorded");
     CHECK(strcmp(smoothaf_vlog_af_result_name(SMOOTHAF_VLOG_AF_RESULT_IMPROVED),

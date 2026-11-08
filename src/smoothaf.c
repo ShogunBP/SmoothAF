@@ -253,6 +253,16 @@ static volatile int smoothaf_af_confidence;
 static volatile int smoothaf_af_decision_relation;
 static volatile int smoothaf_af_episode_complete;
 static volatile int smoothaf_af_episode_block_reason;
+static volatile int smoothaf_af_episode_technical_block_reason;
+static volatile int smoothaf_af_terminal_command_budget;
+static volatile int smoothaf_af_terminal_command_budget_valid;
+static volatile int smoothaf_af_current_block;
+static volatile int smoothaf_af_current_block_domain;
+static volatile int smoothaf_af_last_terminal_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
+static volatile int smoothaf_af_last_terminal_reason = SMOOTHAF_VLOG_AF_RESULT_NONE;
+static volatile int smoothaf_af_last_terminal_reason_is_block;
+static volatile int smoothaf_af_last_terminal_reason_domain;
+static struct smoothaf_af_overlay_snapshot smoothaf_af_overlay_snapshot;
 static volatile int smoothaf_af_episode_cancel_reason;
 static volatile int smoothaf_af_episode_lens_return;
 static volatile int smoothaf_af_episode_summary_pending;
@@ -452,6 +462,68 @@ static struct semaphore *smoothaf_sem;
 static int smoothaf_search_direction = -1;
 
 static void smoothaf_persist_log_adaptive_state(uint32_t now, uint8_t reason);
+
+static void smoothaf_af_overlay_publish(int current_block)
+{
+    struct smoothaf_af_overlay_snapshot *snapshot = &smoothaf_af_overlay_snapshot;
+    snapshot->enabled = smoothaf_enabled ? 1 : 0;
+    snapshot->controller = smoothaf_vlog_af.algorithm;
+    snapshot->af_mode = smoothaf_vlog_af.mode;
+    snapshot->monitoring = smoothaf_monitor.enabled ? 1 : 0;
+    snapshot->episode_state = smoothaf_vlog_af.state;
+    snapshot->adaptive_stage = smoothaf_vlog_af.adaptive_stage;
+    snapshot->last_step = smoothaf_vlog_af.command_step;
+    snapshot->commands_used = smoothaf_af_commands_episode;
+    snapshot->command_budget = (int16_t)(smoothaf_af_terminal_command_budget_valid
+        ? smoothaf_af_terminal_command_budget
+        : smoothaf_vlog_af_episode_command_limit(&smoothaf_vlog_af));
+    snapshot->terminal_result = smoothaf_af_last_terminal_result;
+    snapshot->current_block = current_block;
+    snapshot->current_block_is_command = smoothaf_af_current_block_domain &&
+                                         current_block != SMOOTHAF_VLOG_AF_BLOCK_NONE;
+    snapshot->current_block_domain = smoothaf_af_current_block_domain;
+    snapshot->last_terminal_reason = smoothaf_af_last_terminal_reason;
+    snapshot->last_terminal_reason_is_block = smoothaf_af_last_terminal_reason_is_block;
+    snapshot->last_terminal_reason_domain = smoothaf_af_last_terminal_reason_domain;
+    snapshot->episode_id = smoothaf_af_episode_id;
+    snapshot->valid = 1;
+}
+
+static void smoothaf_af_publish_current_block(int reason)
+{
+    smoothaf_af_current_block = reason;
+    smoothaf_af_current_block_domain = 1;
+    smoothaf_af_command_block = reason;
+    smoothaf_af_overlay_publish(reason);
+}
+
+static void smoothaf_af_publish_technical_block(int reason)
+{
+    smoothaf_af_current_block = reason;
+    smoothaf_af_current_block_domain = 0;
+    smoothaf_af_episode_technical_block_reason = reason;
+    smoothaf_af_command_block = SMOOTHAF_VLOG_AF_BLOCK_NONE;
+    smoothaf_af_overlay_publish(reason);
+}
+
+static void smoothaf_af_publish_terminal_reason(int result)
+{
+    smoothaf_af_last_terminal_reason = result;
+    smoothaf_af_overlay_publish(smoothaf_af_current_block);
+}
+
+static void smoothaf_af_publish_direct_block(int reason, int command_domain)
+{
+    if (command_domain)
+        smoothaf_af_publish_current_block(reason);
+    else
+        smoothaf_af_publish_technical_block(reason);
+    smoothaf_af_last_terminal_result = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
+    smoothaf_af_last_terminal_reason = reason;
+    smoothaf_af_last_terminal_reason_is_block = 1;
+    smoothaf_af_last_terminal_reason_domain = command_domain ? 1 : 0;
+    smoothaf_af_overlay_publish(smoothaf_af_current_block);
+}
 
 /* Latched, read-only runtime evidence.  These fields are deliberately not
  * protected by smoothaf_sem: startup and the first failed acquisition are the
@@ -905,6 +977,8 @@ static int smoothaf_episode_result_map(int result)
             return SMOOTHAF_EPISODE_RESULT_NO_IMPROVEMENT;
         case SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT:
             return SMOOTHAF_EPISODE_RESULT_SEARCH_LIMIT;
+        case SMOOTHAF_VLOG_AF_RESULT_ARMED:
+            return SMOOTHAF_EPISODE_RESULT_NONE;
         case SMOOTHAF_VLOG_AF_RESULT_BEST_RECOVERED:
             return SMOOTHAF_EPISODE_RESULT_BEST_RECOVERED;
         case SMOOTHAF_VLOG_AF_RESULT_BEST_NOT_RECOVERED:
@@ -935,6 +1009,31 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
         return;
     }
     smoothaf_af_episode_complete = 1;
+    smoothaf_af_last_terminal_result = smoothaf_vlog_af.episode_result;
+    if (smoothaf_af_episode_block_reason)
+    {
+        smoothaf_af_last_terminal_reason = smoothaf_af_episode_block_reason;
+        smoothaf_af_last_terminal_reason_is_block = 1;
+        smoothaf_af_last_terminal_reason_domain = 1;
+    }
+    else if (smoothaf_af_episode_technical_block_reason)
+    {
+        smoothaf_af_last_terminal_reason = smoothaf_af_episode_technical_block_reason;
+        smoothaf_af_last_terminal_reason_is_block = 1;
+        smoothaf_af_last_terminal_reason_domain = 0;
+    }
+    else
+    {
+        smoothaf_af_last_terminal_reason = (int)smoothaf_vlog_af.episode_result;
+        smoothaf_af_last_terminal_reason_is_block = 0;
+        smoothaf_af_last_terminal_reason_domain = 0;
+    }
+    if (!smoothaf_af_terminal_command_budget_valid)
+    {
+        smoothaf_af_terminal_command_budget = (int)
+            smoothaf_vlog_af_episode_command_limit(&smoothaf_vlog_af);
+        smoothaf_af_terminal_command_budget_valid = 1;
+    }
     smoothaf_authorization_end_episode(&smoothaf_authorization);
     summary.episode_id = smoothaf_af_episode_id;
     summary.started_ms = smoothaf_vlog_af.started_ms;
@@ -959,7 +1058,11 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
     summary.result = (int16_t)result;
     summary.lens_calls = (int16_t)smoothaf_vlog_af.lens_calls;
     summary.mode = (int16_t)smoothaf_vlog_af.mode;
-    summary.block_reason = (int16_t)smoothaf_af_episode_block_reason;
+    summary.block_reason = (int16_t)(smoothaf_af_episode_block_reason
+        ? smoothaf_af_episode_block_reason
+        : smoothaf_af_episode_technical_block_reason);
+    summary.block_reason_domain = smoothaf_af_episode_block_reason ? 1 :
+        (smoothaf_af_episode_technical_block_reason ? 0 : -1);
     summary.cancel_reason = (int16_t)smoothaf_af_episode_cancel_reason;
     summary.lens_return = (int16_t)smoothaf_af_episode_lens_return;
     summary.post_move_valid = (int16_t)smoothaf_af_post_move_valid;
@@ -984,6 +1087,10 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
     if (smoothaf_persist_session_episodes != UINT32_MAX)
         smoothaf_persist_session_episodes++;
     smoothaf_episode_log_summary(&smoothaf_episode_log, &summary);
+    smoothaf_af_current_block = SMOOTHAF_VLOG_AF_BLOCK_NONE;
+    smoothaf_af_current_block_domain = 1;
+    smoothaf_af_command_block = SMOOTHAF_VLOG_AF_BLOCK_NONE;
+    smoothaf_af_publish_terminal_reason(smoothaf_af_last_terminal_reason);
     if (smoothaf_persist_episode_started &&
         smoothaf_persist_logger_is_enabled(&smoothaf_persist_log))
         smoothaf_persist_log_episode_end(&smoothaf_persist_log, ended_ms,
@@ -1002,6 +1109,9 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
                                smoothaf_vlog_af.command_step, summary.final_position,
                                summary.best_position, summary.lens_return,
                                smoothaf_diag_elapsed(summary.started_ms, ended_ms));
+    /* The composed budget was captured above.  The recovery reservation is
+     * episode-scoped and must not leak into post-terminal diagnostics. */
+    smoothaf_vlog_af_reserve_recovery(&smoothaf_vlog_af, 0);
     smoothaf_episode_log.events[(smoothaf_episode_log.event_head +
         SMOOTHAF_EPISODE_EVENT_CAPACITY - 1) %
         SMOOTHAF_EPISODE_EVENT_CAPACITY].relation = smoothaf_af_decision_relation;
@@ -1031,6 +1141,12 @@ static void smoothaf_episode_begin(smoothaf_episode_event_type_t type)
     smoothaf_af_episode_executable =
         type != SMOOTHAF_EPISODE_EVENT_ARM;
     smoothaf_af_episode_block_reason = 0;
+    smoothaf_af_episode_technical_block_reason = 0;
+    smoothaf_af_terminal_command_budget = 0;
+    smoothaf_af_terminal_command_budget_valid = 0;
+    smoothaf_af_current_block = SMOOTHAF_VLOG_AF_BLOCK_NONE;
+    smoothaf_af_current_block_domain = 1;
+    smoothaf_af_command_block = SMOOTHAF_VLOG_AF_BLOCK_NONE;
     smoothaf_af_episode_cancel_reason = 0;
     smoothaf_af_episode_lens_return = 0;
     smoothaf_af_post_move_valid = 0;
@@ -1170,11 +1286,20 @@ static void smoothaf_episode_stop(void)
     if (cancelled && (smoothaf_vlog_af.armed ||
                       smoothaf_vlog_af.continuous_armed))
         smoothaf_vlog_af.episode_result = SMOOTHAF_VLOG_AF_RESULT_CANCELLED;
+    if (smoothaf_af_episode_executable &&
+        !smoothaf_af_terminal_command_budget_valid)
+    {
+        smoothaf_af_terminal_command_budget = (int)
+            smoothaf_vlog_af_episode_command_limit(&smoothaf_vlog_af);
+        smoothaf_af_terminal_command_budget_valid = 1;
+    }
     smoothaf_vlog_af_stop(&smoothaf_vlog_af);
     smoothaf_authorization_end_episode(&smoothaf_authorization);
     if (!smoothaf_af_episode_executable)
     {
         smoothaf_af_episode_complete = 1;
+        smoothaf_af_episode_result = smoothaf_vlog_af.episode_result;
+        smoothaf_af_episode_reason = smoothaf_vlog_af.episode_result;
         smoothaf_persist_episode_started = 0;
         smoothaf_persist_no_episode_cancellations(
             ended_ms, SMOOTHAF_MOVIE_REJECT_SOURCE_CANCEL_PATH);
@@ -1732,6 +1857,8 @@ static void smoothaf_movie_start_automatic(void)
         smoothaf_monitor.confidence);
     smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_ARMED;
     smoothaf_af_episode_reason = SMOOTHAF_VLOG_AF_RESULT_ARMED;
+    smoothaf_af_commands_episode = 0;
+    smoothaf_af_overlay_publish(SMOOTHAF_VLOG_AF_BLOCK_NONE);
     smoothaf_log_event_extended(SMOOTHAF_LOG_RECORDING, 4, 1, 0, 0, 0);
     if (!smoothaf_start_task(SMOOTHAF_TASK_MONITOR, 0))
     {
@@ -1971,6 +2098,7 @@ static int smoothaf_move_with_step(int direction, int step)
     int reason;
     int movie_active;
     smoothaf_last_block = SMOOTHAF_BLOCK_NONE;
+    smoothaf_af_publish_current_block(SMOOTHAF_VLOG_AF_BLOCK_NONE);
     movie_active = smoothaf_movie_recording_allowed(
         smoothaf_vlog_af_mode, lv,
         is_movie_mode(), RECORDING_H264, RECORDING_CUSTOM, RECORDING_RAW);
@@ -2009,8 +2137,8 @@ static int smoothaf_move_with_step(int direction, int step)
                                     step, 0, 0);
         smoothaf_telemetry_update(smoothaf_last_score, 0, direction,
                                   step, smoothaf_status, 1, reason);
-        smoothaf_af_command_block = reason;
-        smoothaf_af_episode_block_reason = reason;
+        smoothaf_af_episode_technical_block_reason = reason;
+        smoothaf_af_publish_technical_block(reason);
         return 0;
     }
     if (smoothaf_af_move_attempts != INT32_MAX) smoothaf_af_move_attempts++;
@@ -2026,6 +2154,8 @@ static int smoothaf_move_with_step(int direction, int step)
         if (final_reason)
         {
             smoothaf_last_block = final_reason;
+            smoothaf_af_publish_technical_block(final_reason);
+            smoothaf_af_episode_technical_block_reason = final_reason;
             smoothaf_last_error = 1;
             smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_FAILED;
             smoothaf_af_last_result_valid = 0;
@@ -2047,6 +2177,8 @@ static int smoothaf_move_with_step(int direction, int step)
     if (reason)
     {
         smoothaf_last_block = reason;
+        smoothaf_af_publish_technical_block(reason);
+        smoothaf_af_episode_technical_block_reason = reason;
         smoothaf_last_error = 1;
         smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_FAILED;
         smoothaf_af_last_result_valid = 0;
@@ -2347,8 +2479,9 @@ static void smoothaf_vlog_af_fail(int result, int block)
         smoothaf_vlog_af.recovery.phase != SMOOTHAF_RECOVERY_COMPLETE &&
         smoothaf_vlog_af.recovery.phase != SMOOTHAF_RECOVERY_ABORTED)
     {
+        /* Keep the reservation latched until the terminal summary captures the
+         * composed budget.  The episode stop/new-episode boundary clears it. */
         smoothaf_recovery_cancel(&smoothaf_vlog_af.recovery);
-        smoothaf_vlog_af_reserve_recovery(&smoothaf_vlog_af, 0);
     }
     int telemetry_result = smoothaf_episode_result_map(result);
     int continuous = smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
@@ -2357,6 +2490,10 @@ static void smoothaf_vlog_af_fail(int result, int block)
     smoothaf_af_episode_state_before_error = smoothaf_vlog_af.state;
     smoothaf_af_episode_reason = result;
     smoothaf_af_episode_result = result;
+    smoothaf_vlog_af.episode_result = result;
+    smoothaf_af_terminal_command_budget = (int)
+        smoothaf_vlog_af_episode_command_limit(&smoothaf_vlog_af);
+    smoothaf_af_terminal_command_budget_valid = 1;
     if (result == SMOOTHAF_VLOG_AF_RESULT_CANCELLED)
         smoothaf_af_episode_cancel_reason = smoothaf_task_stop_requested ? 1 :
                                             (block == SMOOTHAF_VLOG_AF_BLOCK_DISABLED ? 3 : 4);
@@ -2364,8 +2501,13 @@ static void smoothaf_vlog_af_fail(int result, int block)
         smoothaf_af_episode_lens_return = 0;
     if (block != SMOOTHAF_VLOG_AF_BLOCK_NONE)
     {
-        smoothaf_af_command_block = block;
-        smoothaf_af_episode_block_reason = block;
+        if (!smoothaf_af_current_block_domain)
+            smoothaf_af_episode_technical_block_reason = smoothaf_af_current_block;
+        else
+        {
+            smoothaf_af_episode_block_reason = block;
+            smoothaf_af_publish_current_block(block);
+        }
     }
     if (continuous)
     {
@@ -2522,12 +2664,12 @@ static void smoothaf_monitor_task(void)
         if (measure_block)
         {
             smoothaf_last_block = measure_block;
+            smoothaf_af_publish_technical_block(measure_block);
             if (smoothaf_vlog_af.armed && smoothaf_vlog_af.awaiting_result)
                 smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_BLOCKED,
                                       measure_block);
             smoothaf_monitor_record_blocked(&smoothaf_monitor);
             smoothaf_monitor_record_skip(&smoothaf_monitor);
-            smoothaf_af_command_block = measure_block;
             smoothaf_monitor_schedule_after(&smoothaf_monitor, (uint32_t)get_ms_clock());
             smoothaf_monitor_transition(&smoothaf_monitor, SMOOTHAF_MONITOR_PAUSED);
             smoothaf_monitor_log_transitions();
@@ -2738,6 +2880,8 @@ static void smoothaf_monitor_task(void)
                 smoothaf_af_episode_reason = SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN;
                 smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN;
                 smoothaf_af_episode_block_reason = SMOOTHAF_VLOG_AF_BLOCK_NONE;
+                smoothaf_af_current_block = SMOOTHAF_VLOG_AF_BLOCK_NONE;
+                smoothaf_af_current_block_domain = 1;
                 smoothaf_af_post_move_score = smoothaf_vlog_af.post_move_score;
                 smoothaf_af_best_score = smoothaf_vlog_af.best;
                 smoothaf_af_score_delta = smoothaf_vlog_af.score_delta;
@@ -2844,7 +2988,10 @@ static void smoothaf_monitor_task(void)
                          smoothaf_vlog_af.recovery.phase == SMOOTHAF_RECOVERY_ABORTED))
                     {
                         recovery_active = 0;
-                        smoothaf_vlog_af_reserve_recovery(&smoothaf_vlog_af, 0);
+                        /* Keep the recovery allowance latched for the rest of
+                         * this episode so its commands remain part of the
+                         * composed 16 + 4 + 8 ceiling.  New episodes and
+                         * terminal stop paths clear the reservation. */
                         smoothaf_vlog_af.episode_result =
                                     smoothaf_vlog_af.recovery.result ==
                             SMOOTHAF_RECOVERY_BEST_RECOVERED
@@ -3140,6 +3287,7 @@ static void smoothaf_monitor_task(void)
             smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_ARMED;
             smoothaf_af_episode_reason = SMOOTHAF_VLOG_AF_RESULT_ARMED;
             smoothaf_af_commands_episode = 0;
+            smoothaf_af_overlay_publish(SMOOTHAF_VLOG_AF_BLOCK_NONE);
             smoothaf_af_initial_score = sample.score;
             smoothaf_af_post_move_valid = 0;
             smoothaf_af_last_result_valid = 0;
@@ -3203,6 +3351,7 @@ static void smoothaf_monitor_task(void)
             if (gate_reason != SMOOTHAF_VLOG_AF_BLOCK_NONE)
             {
                 smoothaf_af_command_block = gate_reason;
+                smoothaf_af_publish_current_block(gate_reason);
                 if (gate_reason == SMOOTHAF_VLOG_AF_BLOCK_DISABLED)
                     smoothaf_last_block = SMOOTHAF_BLOCK_DISABLED;
                 smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_BLOCKED,
@@ -3236,6 +3385,7 @@ static void smoothaf_monitor_task(void)
             else if ((safety_reason = smoothaf_block_reason()) != 0)
             {
                 smoothaf_last_block = safety_reason;
+                smoothaf_af_publish_technical_block(safety_reason);
                 smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_BLOCKED,
                                       SMOOTHAF_VLOG_AF_BLOCK_SAFETY_GATE);
             }
@@ -3244,7 +3394,8 @@ static void smoothaf_monitor_task(void)
                                              &recovery_direction, &recovery_step))
             {
                 recovery_active = 0;
-                smoothaf_vlog_af_reserve_recovery(&smoothaf_vlog_af, 0);
+                /* Keep the allowance latched until this episode terminates;
+                 * recovery commands already consumed remain accounted for. */
                 smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT,
                                       SMOOTHAF_VLOG_AF_BLOCK_NONE);
             }
@@ -4788,7 +4939,7 @@ static MENU_UPDATE_FUNC(smoothaf_vlog_af_session_state_update)
 { MENU_SET_VALUE("%s", smoothaf_vlog_af_session_state_name()); }
 
 static MENU_UPDATE_FUNC(smoothaf_vlog_af_result_update)
-{ MENU_SET_VALUE("%s", smoothaf_vlog_af_result_name(smoothaf_af_episode_result)); }
+{ MENU_SET_VALUE("%s", smoothaf_vlog_af_result_name(smoothaf_af_last_terminal_result)); }
 
 static MENU_UPDATE_FUNC(smoothaf_af_move_attempts_update)
 { MENU_SET_VALUE("%d", (int)smoothaf_af_move_attempts); }
@@ -4802,11 +4953,31 @@ static MENU_UPDATE_FUNC(smoothaf_af_move_successes_update)
 static MENU_UPDATE_FUNC(smoothaf_af_last_block_update)
 { MENU_SET_VALUE("%s", smoothaf_block_name(smoothaf_last_block)); }
 
+static MENU_UPDATE_FUNC(smoothaf_af_current_block_update)
+{
+    MENU_SET_VALUE("%s", smoothaf_af_current_block_domain
+                   ? smoothaf_vlog_af_block_name(smoothaf_af_current_block)
+                   : smoothaf_block_name(smoothaf_af_current_block));
+}
+
+static MENU_UPDATE_FUNC(smoothaf_af_last_terminal_reason_update)
+{
+    MENU_SET_VALUE("%s", smoothaf_af_last_terminal_reason_is_block
+                   ? (smoothaf_af_last_terminal_reason_domain
+                      ? smoothaf_vlog_af_block_name(smoothaf_af_last_terminal_reason)
+                      : smoothaf_block_name(smoothaf_af_last_terminal_reason))
+                   : smoothaf_vlog_af_result_name(smoothaf_af_last_terminal_reason));
+}
+
 static MENU_UPDATE_FUNC(smoothaf_af_last_move_result_update)
 { MENU_SET_VALUE("%d", (int)smoothaf_last_lens_return); }
 
 static MENU_UPDATE_FUNC(smoothaf_af_command_block_update)
-{ MENU_SET_VALUE("%s", smoothaf_vlog_af_block_name(smoothaf_af_command_block)); }
+{
+    MENU_SET_VALUE("%s", smoothaf_af_current_block_domain
+                   ? smoothaf_vlog_af_block_name(smoothaf_af_command_block)
+                   : smoothaf_block_name(smoothaf_af_command_block));
+}
 
 static MENU_UPDATE_FUNC(smoothaf_af_episode_reason_update)
 { MENU_SET_VALUE("%s", smoothaf_vlog_af_result_name(smoothaf_af_episode_reason)); }
@@ -4913,6 +5084,7 @@ static MENU_SELECT_FUNC(smoothaf_vlog_af_episode_select)
         !smoothaf_enabled)
     {
         smoothaf_last_block = SMOOTHAF_BLOCK_DISABLED;
+        smoothaf_af_publish_direct_block(smoothaf_last_block, 0);
         smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
         smoothaf_af_episode_reason = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
         return;
@@ -4920,6 +5092,7 @@ static MENU_SELECT_FUNC(smoothaf_vlog_af_episode_select)
     if (smoothaf_vlog_af.continuous_armed)
     {
         smoothaf_last_block = SMOOTHAF_BLOCK_BUSY;
+        smoothaf_af_publish_direct_block(smoothaf_last_block, 0);
         smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
         smoothaf_af_episode_reason = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
         return;
@@ -4939,6 +5112,7 @@ static MENU_SELECT_FUNC(smoothaf_vlog_af_episode_select)
                                 : smoothaf_is_task_running()
                                   ? SMOOTHAF_BLOCK_OWNERSHIP
                                   : SMOOTHAF_BLOCK_BUSY;
+        smoothaf_af_publish_direct_block(smoothaf_last_block, 0);
         smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
         smoothaf_af_episode_reason = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
         return;
@@ -4949,6 +5123,7 @@ static MENU_SELECT_FUNC(smoothaf_vlog_af_episode_select)
                 &smoothaf_vlog_af, smoothaf_vlog_direction_auto_selected()))
     {
         smoothaf_af_command_block = SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT;
+        smoothaf_af_publish_direct_block(smoothaf_af_command_block, 1);
         smoothaf_af_episode_reason = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
         smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
         return;
@@ -4958,6 +5133,7 @@ static MENU_SELECT_FUNC(smoothaf_vlog_af_episode_select)
     {
         smoothaf_last_block = reason;
         smoothaf_af_command_block = SMOOTHAF_VLOG_AF_BLOCK_NONE;
+        smoothaf_af_publish_direct_block(reason, 0);
         smoothaf_af_episode_reason = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
         smoothaf_af_episode_state_before_error = smoothaf_vlog_af.state;
         smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
@@ -5002,6 +5178,7 @@ static MENU_SELECT_FUNC(smoothaf_vlog_af_episode_select)
     smoothaf_af_last_result_valid = 0;
     smoothaf_af_initial_score = smoothaf_monitor.score;
     smoothaf_af_post_move_score = 0;
+    smoothaf_af_overlay_publish(SMOOTHAF_VLOG_AF_BLOCK_NONE);
     smoothaf_af_best_score = smoothaf_monitor.score;
     smoothaf_af_score_delta = 0;
     smoothaf_af_best_position = 0;
@@ -5839,7 +6016,7 @@ static struct menu_entry smoothaf_menu[] =
             { .name = "Adaptive Budget", .priv = &smoothaf_adaptive_budget,
               .min = SMOOTHAF_STAGE_BUDGET_MIN, .max = SMOOTHAF_STAGE_BUDGET_MAX,
               .unit = UNIT_DEC, .update = smoothaf_adaptive_setting_update,
-              .help = "Adaptive acquisition budget only: 4..16 physical commands; default 8." },
+              .help = "Adaptive acquisition budget only: 1..16 physical commands; default 8." },
             { .name = "Extreme Travel", .priv = &smoothaf_extreme_step,
               .min = 1, .max = SMOOTHAF_STAGE_EXTREME_TRAVEL_MAX, .unit = UNIT_DEC,
               .update = smoothaf_extreme_setting_update,
@@ -5873,7 +6050,11 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "Session State", .update = smoothaf_vlog_af_session_state_update },
         { .name = "AF State", .update = smoothaf_vlog_af_state_update },
         { .name = "EP Result", .update = smoothaf_vlog_af_result_update,
-          .help = "Latest bounded episode outcome and reason." },
+          .help = "Latest bounded episode outcome; temporary waits are not terminal results." },
+        { .name = "Current Block", .update = smoothaf_af_current_block_update,
+          .help = "Current impediment only; COOLDOWN and SETTLING are temporary states." },
+        { .name = "Last EP Reason", .update = smoothaf_af_last_terminal_reason_update,
+          .help = "Last terminal reason; retained while monitoring and across new episodes." },
         { .name = "EP Lifecycle", .update = smoothaf_af_episode_lifecycle_update,
           .help = "Executable episode and cancellation publication state." },
         { .name = "No-EP Cancels", .update = smoothaf_af_no_episode_cancellations_update,
@@ -6004,6 +6185,8 @@ static struct menu_entry smoothaf_menu[] =
             { .name = "AF Session", .update = smoothaf_vlog_af_session_state_update },
             { .name = "AF State", .update = smoothaf_vlog_af_state_update },
             { .name = "EP Result", .update = smoothaf_vlog_af_result_update },
+            { .name = "Current Block", .update = smoothaf_af_current_block_update },
+            { .name = "Last EP Reason", .update = smoothaf_af_last_terminal_reason_update },
             { .name = "EP Reason", .update = smoothaf_af_episode_reason_update },
             { .name = "AF EPs Done", .update = smoothaf_af_episodes_completed_update },
             { .name = "Move Attempts", .update = smoothaf_af_move_attempts_update },
@@ -6229,6 +6412,7 @@ static unsigned int smoothaf_init(void)
     smoothaf_af_no_episode_cancellations_persisted = 0;
     smoothaf_af_no_episode_cancel_reason = 0;
     smoothaf_af_episode_block_reason = 0;
+    smoothaf_af_episode_technical_block_reason = 0;
     smoothaf_af_episode_cancel_reason = 0;
     smoothaf_af_episode_lens_return = 0;
     smoothaf_measure_requested = 0;
@@ -6248,6 +6432,14 @@ static unsigned int smoothaf_init(void)
     smoothaf_af_episode_complete = 0;
     smoothaf_af_episode_summary_pending = 0;
     smoothaf_af_episode_block_reason = 0;
+    smoothaf_af_episode_technical_block_reason = 0;
+    smoothaf_af_terminal_command_budget = 0;
+    smoothaf_af_terminal_command_budget_valid = 0;
+    smoothaf_af_current_block = SMOOTHAF_VLOG_AF_BLOCK_NONE;
+    smoothaf_af_current_block_domain = 1;
+    smoothaf_af_last_terminal_reason = SMOOTHAF_VLOG_AF_RESULT_NONE;
+    smoothaf_af_last_terminal_reason_is_block = 0;
+    smoothaf_af_last_terminal_reason_domain = 0;
     smoothaf_af_episode_cancel_reason = 0;
     smoothaf_af_episode_lens_return = 0;
     smoothaf_monitor_init(&smoothaf_monitor, smoothaf_vlog_metric,
@@ -6261,6 +6453,7 @@ static unsigned int smoothaf_init(void)
     smoothaf_fio_task_exited = 1;
     smoothaf_fio_seen_errors = 0;
     smoothaf_fio_seen_partials = 0;
+    smoothaf_af_last_terminal_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
     smoothaf_vlog_af_init(&smoothaf_vlog_af);
     if (smoothaf_vlog_af_mode < SMOOTHAF_VLOG_AF_OFF ||
         smoothaf_vlog_af_mode > SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS)
@@ -6281,9 +6474,22 @@ static unsigned int smoothaf_init(void)
     smoothaf_far_focus_recovery = smoothaf_far_focus_recovery ? 1 : 0;
     smoothaf_adaptive_budget = smoothaf_stage_effective_budget(
         smoothaf_adaptive_budget);
+    if (smoothaf_vlog_episode_limit < SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT ||
+        smoothaf_vlog_episode_limit > SMOOTHAF_VLOG_AF_MAX_COMMANDS)
+        smoothaf_vlog_episode_limit = SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT;
     smoothaf_movie_automatic_session = 0;
     smoothaf_movie_start_pending = 0;
     smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
+    smoothaf_af_last_terminal_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
+    smoothaf_af_episode_technical_block_reason = 0;
+    smoothaf_af_terminal_command_budget = 0;
+    smoothaf_af_terminal_command_budget_valid = 0;
+    smoothaf_af_current_block = SMOOTHAF_VLOG_AF_BLOCK_NONE;
+    smoothaf_af_current_block_domain = 1;
+    smoothaf_af_last_terminal_reason = SMOOTHAF_VLOG_AF_RESULT_NONE;
+    smoothaf_af_last_terminal_reason_is_block = 0;
+    smoothaf_af_last_terminal_reason_domain = 0;
+    smoothaf_af_overlay_publish(SMOOTHAF_VLOG_AF_BLOCK_NONE);
     smoothaf_log_init(&smoothaf_log);
     smoothaf_diag_count = 0;
 
