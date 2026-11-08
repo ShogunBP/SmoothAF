@@ -206,8 +206,23 @@ static volatile int smoothaf_last_algorithm_valid;
 static volatile int smoothaf_last_algorithm_status;
 static volatile int smoothaf_test_session;
 static volatile int smoothaf_vlog_algorithm_active = SMOOTHAF_ALGORITHM_CURRENT_VLOG;
+static volatile int smoothaf_adaptive_stages_active;
+static volatile int smoothaf_adaptive_stages_pending;
+static volatile int smoothaf_adaptive_stages_pending_flag;
 static volatile int smoothaf_vlog_algorithm_pending_flag;
 static volatile int smoothaf_vlog_algorithm_episode;
+
+/* Presentation-only controller vocabulary.  The selected value is deliberately
+ * not a CONFIG_INT: persistence remains the historical algorithm plus flag. */
+enum smoothaf_controller_presentation
+{
+    SMOOTHAF_CONTROLLER_ADAPTIVE = 0,
+    SMOOTHAF_CONTROLLER_CLASSIC_VLOG = 1,
+    SMOOTHAF_CONTROLLER_LEGACY_HC = 2,
+    SMOOTHAF_CONTROLLER_ADAPTIVE_HC = 3,
+    SMOOTHAF_CONTROLLER_NORMAL_AF = 4,
+};
+static int smoothaf_controller_selection;
 static volatile int smoothaf_test_auto_result;
 static volatile int smoothaf_test_auto_commands;
 static volatile int smoothaf_test_auto_reversals;
@@ -620,6 +635,7 @@ static void smoothaf_d1_sync_stop_state(void);
 static void smoothaf_enable_select(void *priv, int delta);
 static const char *smoothaf_movement_state_name(void);
 static void smoothaf_vlog_algorithm_apply_at_episode_boundary(void);
+static const char *smoothaf_vlog_af_mode_name(void);
 static int smoothaf_vlog_direction_auto_selected(void);
 
 static const char *smoothaf_status_name_for(int status)
@@ -1322,8 +1338,80 @@ static int smoothaf_vlog_adaptive_enabled(void)
     /* Adaptive Stages is an integration feature of Current Vlog.  Keep the
      * menu flag visible for all algorithms, but never advertise or configure
      * stages for Legacy HC/Adaptive HC/Normal AF. */
-    return smoothaf_adaptive_stages &&
+    return smoothaf_adaptive_stages_active &&
            smoothaf_vlog_algorithm_active == SMOOTHAF_ALGORITHM_CURRENT_VLOG;
+}
+
+static int smoothaf_controller_for_state(int state)
+{
+    switch (state)
+    {
+        case SMOOTHAF_CONTROLLER_CLASSIC_VLOG:
+            return SMOOTHAF_ALGORITHM_CURRENT_VLOG;
+        case SMOOTHAF_CONTROLLER_LEGACY_HC:
+            return SMOOTHAF_ALGORITHM_LEGACY_HC;
+        case SMOOTHAF_CONTROLLER_ADAPTIVE_HC:
+            return SMOOTHAF_ALGORITHM_ADAPTIVE_HC;
+        case SMOOTHAF_CONTROLLER_NORMAL_AF:
+            return SMOOTHAF_ALGORITHM_NORMAL_AF;
+        default:
+            return SMOOTHAF_ALGORITHM_CURRENT_VLOG;
+    }
+}
+
+static int smoothaf_controller_from_config(int algorithm, int adaptive)
+{
+    algorithm = smoothaf_algorithm_normalize(algorithm);
+    if (algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG)
+        return adaptive ? SMOOTHAF_CONTROLLER_ADAPTIVE
+                        : SMOOTHAF_CONTROLLER_CLASSIC_VLOG;
+    if (algorithm == SMOOTHAF_ALGORITHM_LEGACY_HC)
+        return SMOOTHAF_CONTROLLER_LEGACY_HC;
+    if (algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC)
+        return SMOOTHAF_CONTROLLER_ADAPTIVE_HC;
+    return SMOOTHAF_CONTROLLER_NORMAL_AF;
+}
+
+static const char *smoothaf_controller_name_for(int state)
+{
+    switch (state)
+    {
+        case SMOOTHAF_CONTROLLER_CLASSIC_VLOG: return "Classic Vlog";
+        case SMOOTHAF_CONTROLLER_LEGACY_HC: return "Legacy HC";
+        case SMOOTHAF_CONTROLLER_ADAPTIVE_HC: return "Adaptive HC";
+        case SMOOTHAF_CONTROLLER_NORMAL_AF: return "Normal AF";
+        default: return "Adaptive";
+    }
+}
+
+static void smoothaf_controller_selection_refresh(void)
+{
+    int algorithm = smoothaf_vlog_algorithm_pending_flag
+        ? smoothaf_vlog_algorithm_pending : smoothaf_vlog_algorithm_active;
+    int adaptive = smoothaf_vlog_algorithm_pending_flag ||
+                   smoothaf_adaptive_stages_pending_flag
+        ? smoothaf_adaptive_stages_pending : smoothaf_adaptive_stages_active;
+    smoothaf_controller_selection = smoothaf_controller_from_config(algorithm, adaptive);
+}
+
+static void smoothaf_controller_select_state(int state)
+{
+    int algorithm;
+    if (state < SMOOTHAF_CONTROLLER_ADAPTIVE ||
+        state > SMOOTHAF_CONTROLLER_NORMAL_AF)
+        state = SMOOTHAF_CONTROLLER_ADAPTIVE;
+    algorithm = smoothaf_controller_for_state(state);
+    smoothaf_controller_selection = state;
+    smoothaf_vlog_algorithm = algorithm;
+    /* Keep the historical Adaptive preference while an alternative controller
+     * is selected.  The effective gate still requires Current Vlog, so the
+     * flag cannot activate stages in Legacy HC, Adaptive HC, or Normal AF. */
+    if (state == SMOOTHAF_CONTROLLER_ADAPTIVE)
+        smoothaf_adaptive_stages = 1;
+    else if (state == SMOOTHAF_CONTROLLER_CLASSIC_VLOG)
+        smoothaf_adaptive_stages = 0;
+    smoothaf_vlog_algorithm_apply_at_episode_boundary();
+    smoothaf_controller_selection_refresh();
 }
 
 static int smoothaf_vlog_adaptive_budget(void)
@@ -2086,21 +2174,33 @@ static int smoothaf_move(int direction)
 static void smoothaf_vlog_algorithm_apply_at_episode_boundary(void)
 {
     int selected = smoothaf_vlog_algorithm_value();
-    if (smoothaf_vlog_algorithm_active == selected)
+    int selected_adaptive = smoothaf_adaptive_stages &&
+                            selected == SMOOTHAF_ALGORITHM_CURRENT_VLOG;
+    if (smoothaf_vlog_algorithm_active == selected &&
+        smoothaf_adaptive_stages_active == selected_adaptive)
     {
         smoothaf_vlog_algorithm_pending_flag = 0;
+        smoothaf_adaptive_stages_pending_flag = 0;
         smoothaf_vlog_algorithm_pending = selected;
+        smoothaf_adaptive_stages_pending = selected_adaptive;
         return;
     }
     if (smoothaf_vlog_af.armed || smoothaf_vlog_af.awaiting_result) {
-        smoothaf_vlog_algorithm_pending_flag = 1;
+        smoothaf_vlog_algorithm_pending_flag =
+            smoothaf_vlog_algorithm_active != selected;
+        smoothaf_adaptive_stages_pending_flag =
+            smoothaf_adaptive_stages_active != selected_adaptive;
         smoothaf_vlog_algorithm_pending = selected;
+        smoothaf_adaptive_stages_pending = selected_adaptive;
         return;
     }
     smoothaf_vlog_algorithm_active = selected;
+    smoothaf_adaptive_stages_active = selected_adaptive;
     smoothaf_vlog_algorithm_episode = selected;
     smoothaf_vlog_algorithm_pending_flag = 0;
+    smoothaf_adaptive_stages_pending_flag = 0;
     smoothaf_vlog_algorithm_pending = selected;
+    smoothaf_adaptive_stages_pending = selected_adaptive;
 }
 
 static void smoothaf_vlog_algorithm_start_episode(void)
@@ -2350,9 +2450,13 @@ static void smoothaf_monitor_task(void)
     int passive_measurement_result;
     int acquire_continuous;
     struct smoothaf_monitor_sample sample;
-    while (smoothaf_monitor.enabled && smoothaf_enabled && !smoothaf_cancel &&
+    while (smoothaf_monitor.enabled && !smoothaf_cancel &&
            !smoothaf_monitor_deinit && !smoothaf_task_stop_requested)
     {
+        /* Monitoring is independent from Enable.  A disabled session may
+         * continue stationary observations, but an active episode must not
+         * issue another physical command because its lens-call gate checks
+         * Enable and the episode cancellation seam handles the boundary. */
         /* Menu changes are observed at the monitor boundary.  An already-open
          * post-move deadline is immutable; the new settle applies to the next
          * movement/passive validity window without changing the physical
@@ -4429,7 +4533,7 @@ static MENU_UPDATE_FUNC(smoothaf_monitor_task_state_update)
 static MENU_UPDATE_FUNC(smoothaf_monitor_configured_interval_update)
 {
     MENU_SET_VALUE("%d ms", (int)smoothaf_monitor_interval_ms(smoothaf_monitor.interval_index));
-    MENU_SET_HELP("Configured sampling interval; edit Sample Int in Vlog Monitor.");
+    MENU_SET_HELP("Configured sampling interval; edit Timing > Monitor Interval.");
 }
 
 static MENU_UPDATE_FUNC(smoothaf_post_move_settle_update)
@@ -4557,14 +4661,97 @@ static const char *smoothaf_vlog_af_session_state_name(void)
 static MENU_UPDATE_FUNC(smoothaf_vlog_af_mode_update)
 { MENU_SET_VALUE("%s", smoothaf_vlog_af_mode_name()); }
 
+static MENU_SELECT_FUNC(smoothaf_controller_select)
+{
+    int *selection = (int *)priv;
+    int state;
+    if (!selection) return;
+    state = *selection;
+    if (state < SMOOTHAF_CONTROLLER_ADAPTIVE ||
+        state > SMOOTHAF_CONTROLLER_NORMAL_AF)
+        state = SMOOTHAF_CONTROLLER_ADAPTIVE;
+    state += delta;
+    if (state < SMOOTHAF_CONTROLLER_ADAPTIVE)
+        state = SMOOTHAF_CONTROLLER_NORMAL_AF;
+    if (state > SMOOTHAF_CONTROLLER_NORMAL_AF)
+        state = SMOOTHAF_CONTROLLER_ADAPTIVE;
+    *selection = state;
+    smoothaf_controller_select_state(state);
+}
+
+static MENU_UPDATE_FUNC(smoothaf_controller_update)
+{
+    /* Refresh pending markers without changing an active episode. */
+    smoothaf_vlog_algorithm_apply_at_episode_boundary();
+    smoothaf_controller_selection_refresh();
+    MENU_SET_VALUE("%s%s", smoothaf_controller_name_for(smoothaf_controller_selection),
+                   (smoothaf_vlog_algorithm_pending_flag ||
+                    smoothaf_adaptive_stages_pending_flag) ? " PENDING" : "");
+    MENU_SET_HELP("Selected=%s effective=%s%s; changes apply at a safe episode boundary.",
+                  smoothaf_controller_name_for(smoothaf_controller_selection),
+                  smoothaf_controller_name_for(smoothaf_controller_from_config(
+                      smoothaf_vlog_algorithm_active, smoothaf_adaptive_stages_active)),
+                  (smoothaf_vlog_algorithm_pending_flag ||
+                   smoothaf_adaptive_stages_pending_flag) ? " PENDING" : "");
+}
+
+static MENU_UPDATE_FUNC(smoothaf_adaptive_status_update)
+{
+    int pending = smoothaf_vlog_algorithm_pending_flag ||
+                  smoothaf_adaptive_stages_pending_flag;
+    int active = smoothaf_vlog_adaptive_enabled();
+    MENU_SET_VALUE("%s", pending ? "PENDING" : (active ? "ACTIVE" : "INACTIVE"));
+    MENU_SET_HELP("selected=%s effective=%s Enable=%s AF Mode=%s",
+                  smoothaf_controller_name_for(smoothaf_controller_selection),
+                  smoothaf_controller_name_for(smoothaf_controller_from_config(
+                      smoothaf_vlog_algorithm_active, smoothaf_adaptive_stages_active)),
+                  smoothaf_enabled ? "ON" : "OFF",
+                  smoothaf_vlog_af_mode_name());
+}
+
 static MENU_UPDATE_FUNC(smoothaf_vlog_algorithm_update)
 {
-    /* Refresh the pending marker without changing an active episode. */
+    /* Compatibility callback retained for diagnostics and old integrations. */
     smoothaf_vlog_algorithm_apply_at_episode_boundary();
     MENU_SET_VALUE("%s%s", smoothaf_vlog_algorithm_name(),
                    smoothaf_vlog_algorithm_pending_flag ? " PENDING" : "");
     MENU_SET_HELP("Active for the current/next safe episode: %s; invalid values fall back to Current Vlog.",
                   smoothaf_algorithm_name_for(smoothaf_vlog_algorithm_active));
+}
+
+static MENU_UPDATE_FUNC(smoothaf_adaptive_setting_update)
+{
+    MENU_SET_VALUE("%d%s", smoothaf_adaptive_budget,
+                   smoothaf_vlog_adaptive_enabled() ? "" : " INACTIVE");
+    MENU_SET_HELP("Configured=%d effective=%s; used only by Adaptive.",
+                  smoothaf_stage_effective_budget(smoothaf_adaptive_budget),
+                  smoothaf_vlog_adaptive_enabled() ? "ACTIVE" : "INACTIVE");
+}
+
+static MENU_UPDATE_FUNC(smoothaf_extreme_setting_update)
+{
+    MENU_SET_VALUE("%d%s", smoothaf_extreme_step,
+                   smoothaf_vlog_adaptive_enabled() ? "" : " INACTIVE");
+    MENU_SET_HELP("Logical travel request; physical commands remain 1..3.");
+}
+
+static MENU_UPDATE_FUNC(smoothaf_medium_setting_update)
+{
+    MENU_SET_VALUE("%d%s", smoothaf_medium_step,
+                   smoothaf_vlog_adaptive_enabled() ? "" : " INACTIVE");
+}
+
+static MENU_UPDATE_FUNC(smoothaf_fine_setting_update)
+{
+    MENU_SET_VALUE("%d%s", smoothaf_fine_step,
+                   smoothaf_vlog_adaptive_enabled() ? "" : " INACTIVE");
+}
+
+static MENU_UPDATE_FUNC(smoothaf_vlog_step_update)
+{
+    MENU_SET_VALUE("%d%s", smoothaf_vlog_step,
+                   smoothaf_vlog_adaptive_enabled() ? " NOT USED" : "");
+    MENU_SET_HELP("Classic Vlog step; not used by Adaptive EXTREME/MEDIUM/FINE stages.");
 }
 
 static MENU_UPDATE_FUNC(smoothaf_vlog_recovery_update)
@@ -5456,23 +5643,31 @@ static MENU_UPDATE_FUNC(smoothaf_monitor_confidence_update)
 static void smoothaf_disable_runtime(void)
 {
     int monitor_was_enabled = smoothaf_monitor.enabled;
+    int monitor_task = monitor_was_enabled && smoothaf_task_running;
     smoothaf_enabled = 0;
-    smoothaf_d1_gate_signal_stop_urgent(&smoothaf_d1_gate);
-    smoothaf_cancel = 1;
-    smoothaf_task_stop_requested = 1;
-    if (!smoothaf_task_running) smoothaf_status = SMOOTHAF_STATUS_IDLE;
-    smoothaf_request_episode_stop();
+    if (monitor_task)
+    {
+        /* Enable is movement authorization, not the monitor switch.  The
+         * monitor remains alive for passive observations; its next pass sees
+         * !smoothaf_enabled and cancels any armed physical episode. */
+        smoothaf_cancel = 0;
+        smoothaf_task_stop_requested = 0;
+        smoothaf_d1_gate_clear_stop(&smoothaf_d1_gate);
+    }
+    else
+    {
+        smoothaf_d1_gate_signal_stop_urgent(&smoothaf_d1_gate);
+        smoothaf_cancel = 1;
+        smoothaf_task_stop_requested = 1;
+        if (!smoothaf_task_running) smoothaf_status = SMOOTHAF_STATUS_IDLE;
+        smoothaf_request_episode_stop();
+    }
     if (smoothaf_af_episode_result == SMOOTHAF_VLOG_AF_RESULT_NONE ||
         smoothaf_af_episode_result == SMOOTHAF_VLOG_AF_RESULT_ARMED)
         smoothaf_af_episode_result = smoothaf_vlog_af.episode_result;
     smoothaf_cancel_pending_measure();
     smoothaf_movie_automatic_session = 0;
     smoothaf_movie_start_pending = 0;
-    if (monitor_was_enabled)
-    {
-        smoothaf_monitor_stop(&smoothaf_monitor);
-        smoothaf_monitor_log_transitions();
-    }
 }
 
 static void smoothaf_enable_select(void *priv, int delta)
@@ -5587,255 +5782,289 @@ static struct menu_entry smoothaf_menu[] =
     { .name = "Enable", .priv = &smoothaf_enabled, .max = 1,
       .select = smoothaf_enable_select,
       .help = "Enable autofocus movement; OFF cancels active work and prevents new movement." },
-    { .name = "Vlog Monitor", .select = menu_open_submenu,
+    { .name = "AF Controller", .priv = &smoothaf_controller_selection,
+      .min = SMOOTHAF_CONTROLLER_ADAPTIVE, .max = SMOOTHAF_CONTROLLER_NORMAL_AF,
+      .choices = CHOICES("Adaptive", "Classic Vlog", "Legacy HC", "Adaptive HC", "Normal AF"),
+      .select = smoothaf_controller_select,
+      .update = smoothaf_controller_update,
+      .help = "Presentation selector over the persisted algorithm and Adaptive Stages flag; changes apply at a safe episode boundary." },
+    { .name = "AF Mode", .priv = (void *)&smoothaf_vlog_af_mode,
+      .min = SMOOTHAF_VLOG_AF_OFF, .max = SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS,
+      .choices = CHOICES("OFF", "DRY RUN", "ACTIVE", "ACTIVE CONTINUOUS"),
+      .update = smoothaf_vlog_af_mode_update,
+      .help = "Episode authorization and semantics; independent from the selected controller and monitor." },
+    { .name = "Autofocus", .select = menu_open_submenu,
       .children = (struct menu_entry[]){
         { .name = "Monitoring", .select = smoothaf_monitor_toggle_select,
           .update = smoothaf_monitor_toggle_update,
-          .help = "Toggle periodic read-only monitoring; no automatic lens movement." },
-        { .name = "Start New AF Episode", .select = smoothaf_vlog_af_episode_select,
+          .help = "Toggle periodic read-only monitoring; independent from Enable and does not authorize movement." },
+        { .name = "Start AF Episode", .select = smoothaf_vlog_af_episode_select,
           .help = "Manual LiveView arm; Movie H.264 REC START arms continuous mode automatically." },
-        { .name = "Vlog AF Mode", .priv = (void *)&smoothaf_vlog_af_mode,
-          .min = SMOOTHAF_VLOG_AF_OFF, .max = SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS,
-          .choices = CHOICES("OFF", "DRY RUN", "ACTIVE", "ACTIVE CONTINUOUS"),
-          .update = smoothaf_vlog_af_mode_update,
-          .help = "Selected mode is independent from monitor/episode authorization." },
-        { .name = "AF Algorithm", .priv = &smoothaf_vlog_algorithm,
-          .min = SMOOTHAF_ALGORITHM_CURRENT_VLOG,
-          .max = SMOOTHAF_ALGORITHM_NORMAL_AF,
-          .choices = CHOICES("Current Vlog", "Legacy HC", "Adaptive HC", "Normal AF"),
-          .update = smoothaf_vlog_algorithm_update,
-          .help = "Selects the real Vlog episode adapter; changes apply at a safe episode boundary." },
         { .name = "AF Direction", .priv = &smoothaf_vlog_direction,
           .min = SMOOTHAF_VLOG_DIRECTION_AUTO, .max = SMOOTHAF_VLOG_DIRECTION_B,
           .choices = CHOICES("AUTO", "A", "B"),
           .help = "AUTO probes both sides once; A/B force the initial direction. Focus Test is independent." },
-        { .name = "Far Focus Recovery", .priv = &smoothaf_far_focus_recovery,
-          .max = 1, .update = smoothaf_vlog_recovery_update,
-          .help = "Experimental bounded coarse/bracket/fine recovery; physical movement is Movie-gated." },
-        { .name = "Vlog Metric", .priv = &smoothaf_vlog_metric,
+        { .name = "AF Metric", .priv = &smoothaf_vlog_metric,
           .min = SMOOTHAF_METRIC_SAD, .max = SMOOTHAF_METRIC_LAPLACIAN,
           .choices = CHOICES("SAD", "Laplacian"),
           .help = "Sharpness metric used by Vlog monitoring and AF." },
-        { .name = "Vlog Step", .priv = &smoothaf_vlog_step, .min = 1, .max = 3,
-          .unit = UNIT_DEC, .help = "Physical step used by Vlog AF; default is 3." },
-        { .name = "Extreme Move / Travel", .priv = &smoothaf_extreme_step,
-          .min = 1, .max = SMOOTHAF_STAGE_EXTREME_TRAVEL_MAX, .unit = UNIT_DEC,
-          .help = "Logical bounded travel; each lens_focus command remains physical step 1..3 and is re-evaluated." },
-        { .name = "Medium Defocus Step", .priv = &smoothaf_medium_step,
-          .min = 1, .max = SMOOTHAF_STAGE_DRIVER_MAX_STEP, .unit = UNIT_DEC,
-          .help = "Independent persisted step for medium defocus; adaptive use is opt-in." },
-        { .name = "Fine Focus Step", .priv = &smoothaf_fine_step,
-          .min = 1, .max = SMOOTHAF_STAGE_DRIVER_MAX_STEP, .unit = UNIT_DEC,
-          .help = "Independent persisted refinement step; adaptive use is opt-in." },
-        { .name = "Adaptive Stages", .priv = &smoothaf_adaptive_stages,
-          .max = 1, .help = "Enable production EXTREME/MEDIUM/FINE selection; OFF preserves historical Vlog Step." },
-        { .name = "Adaptive Budget", .priv = &smoothaf_adaptive_budget,
-          .min = SMOOTHAF_STAGE_BUDGET_MIN, .max = SMOOTHAF_STAGE_BUDGET_MAX,
-          .unit = UNIT_DEC,
-          .help = "Adaptive acquisition budget only: 4..16 physical commands; default 8." },
-        { .name = "Sample Int", .priv = &smoothaf_monitor_interval,
+        { .name = "AF CMD Limit", .priv = &smoothaf_vlog_episode_limit,
+          .min = SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT, .max = SMOOTHAF_VLOG_AF_MAX_COMMANDS,
+          .help = "Historical Current Vlog episode command limit; Adaptive uses its own budget." },
+        { .name = "Adaptive Settings", .select = menu_open_submenu,
+          .children = (struct menu_entry[]){
+            { .name = "Adaptive Status", .update = smoothaf_adaptive_status_update,
+              .help = "ACTIVE only when Adaptive is effective; PENDING means a safe episode boundary is required." },
+            { .name = "Adaptive Budget", .priv = &smoothaf_adaptive_budget,
+              .min = SMOOTHAF_STAGE_BUDGET_MIN, .max = SMOOTHAF_STAGE_BUDGET_MAX,
+              .unit = UNIT_DEC, .update = smoothaf_adaptive_setting_update,
+              .help = "Adaptive acquisition budget only: 4..16 physical commands; default 8." },
+            { .name = "Extreme Travel", .priv = &smoothaf_extreme_step,
+              .min = 1, .max = SMOOTHAF_STAGE_EXTREME_TRAVEL_MAX, .unit = UNIT_DEC,
+              .update = smoothaf_extreme_setting_update,
+              .help = "Logical bounded travel; each lens_focus command remains physical step 1..3." },
+            { .name = "Medium Step", .priv = &smoothaf_medium_step,
+              .min = 1, .max = SMOOTHAF_STAGE_DRIVER_MAX_STEP, .unit = UNIT_DEC,
+              .update = smoothaf_medium_setting_update,
+              .help = "Adaptive MEDIUM step; INACTIVE outside effective Adaptive." },
+            { .name = "Fine Step", .priv = &smoothaf_fine_step,
+              .min = 1, .max = SMOOTHAF_STAGE_DRIVER_MAX_STEP, .unit = UNIT_DEC,
+              .update = smoothaf_fine_setting_update,
+              .help = "Adaptive FINE step; INACTIVE outside effective Adaptive." },
+            { .name = "Far Focus Recovery", .priv = &smoothaf_far_focus_recovery,
+              .max = 1, .update = smoothaf_vlog_recovery_update,
+              .help = "Bounded recovery mechanism; its historical Current Vlog-only logic is unchanged." },
+            { .name = "Budget Status", .update = smoothaf_adaptive_budget_status_update,
+              .help = "Configured/effective snapshot, physical commands used/left, stage, selected step and sent step." },
+            { .name = "Stage / Step Status", .update = smoothaf_adaptive_budget_status_update },
+            MENU_EOL,
+        } },
+        { .name = "Non-Adaptive Settings", .select = menu_open_submenu,
+          .children = (struct menu_entry[]){
+            { .name = "Alternative Controller", .update = smoothaf_controller_update,
+              .help = "Read-only view of AF Controller; use the root selector to avoid a second independent setting." },
+            { .name = "Vlog Step", .priv = &smoothaf_vlog_step, .min = 1, .max = 3,
+              .unit = UNIT_DEC, .update = smoothaf_vlog_step_update,
+              .help = "Classic Vlog step; NOT USED by Adaptive EXTREME/MEDIUM/FINE stages." },
+            { .name = "Controller Status", .update = smoothaf_controller_update },
+            MENU_EOL,
+        } },
+        { .name = "Session State", .update = smoothaf_vlog_af_session_state_update },
+        { .name = "AF State", .update = smoothaf_vlog_af_state_update },
+        { .name = "EP Result", .update = smoothaf_vlog_af_result_update,
+          .help = "Latest bounded episode outcome and reason." },
+        { .name = "EP Lifecycle", .update = smoothaf_af_episode_lifecycle_update,
+          .help = "Executable episode and cancellation publication state." },
+        { .name = "No-EP Cancels", .update = smoothaf_af_no_episode_cancellations_update,
+          .help = "Cancellations observed before an executable episode began." },
+        MENU_EOL,
+    } },
+    { .name = "Timing", .select = menu_open_submenu,
+      .children = (struct menu_entry[]){
+        { .name = "Monitor Interval", .priv = &smoothaf_monitor_interval,
           .min = SMOOTHAF_MONITOR_INTERVAL_1000, .max = SMOOTHAF_MONITOR_INTERVAL_50,
           .choices = CHOICES("1000 ms", "500 ms", "250 ms", "100 ms", "75 ms", "50 ms"),
-          .help = "Monitor sampling interval; the same setting drives the monitor task." },
+          .help = "Monitor sampling interval; historical persisted indices are unchanged." },
+        { .name = "Configured Interval", .update = smoothaf_monitor_configured_interval_update,
+          .help = "Read-only normalized interval corresponding to Monitor Interval." },
         { .name = "Post-Move Settle", .priv = &smoothaf_post_move_settle,
           .min = SMOOTHAF_POST_MOVE_SETTLE_50, .max = SMOOTHAF_POST_MOVE_SETTLE_120,
           .choices = CHOICES("50 ms", "80 ms", "120 ms"),
           .update = smoothaf_post_move_settle_update,
-          .help = "Validity window after lens movement; default 120 ms; cooldown stays 80 ms." },
-        { .name = "Session State", .update = smoothaf_vlog_af_session_state_update },
-        { .name = "AF State", .update = smoothaf_vlog_af_state_update },
-        { .name = "Monitor Status", .update = smoothaf_monitor_status_update,
-          .help = "Periodic read-only sharpness monitoring; details appear below when selected." },
-        { .name = "EP Result", .update = smoothaf_vlog_af_result_update,
-          .help = "Latest bounded episode outcome and reason." },
-        { .name = "EP Lifecycle", .update = smoothaf_af_episode_lifecycle_update },
-        { .name = "No-EP Cancels", .update = smoothaf_af_no_episode_cancellations_update },
+          .help = "Validity window after lens movement; physical cooldown stays 80 ms." },
+        { .name = "Actual Interval", .update = smoothaf_monitor_actual_interval_update },
+        { .name = "Processing Duration", .update = smoothaf_monitor_last_duration_update },
+        { .name = "Average Duration", .update = smoothaf_monitor_average_duration_update },
+        { .name = "Maximum Duration", .update = smoothaf_monitor_max_duration_update },
         MENU_EOL,
     } },
-    { .name = "Diagnostic", .select = menu_open_submenu,
+    { .name = "Focus Tests", .select = menu_open_submenu,
       .children = (struct menu_entry[]){
         { .name = "Measure", .select = smoothaf_measure_select,
           .help = "Read-only central 64x64 ROI measurement; Enable may remain off." },
+        { .name = "Measure Result", .update = smoothaf_measure_result_update,
+          .help = "Latest manual measurement; WAITING means queued on the monitor task." },
         { .name = "D1 Collect", .select = smoothaf_d1_select,
-          .help = "Collect 30 stationary samples; read-only, no lens movement or AF episode." },
+          .help = "Collect 30 stationary samples; no lens movement or AF episode." },
         { .name = "D1 Cadence", .priv = &smoothaf_d1_cadence_ms,
           .min = SMOOTHAF_D1_CADENCE_MIN_MS, .max = SMOOTHAF_D1_CADENCE_MAX_MS,
           .unit = UNIT_DEC, .update = smoothaf_d1_cadence_update,
-          .help = "D1 cadence in milliseconds, clamped to 100-120; scheduled after completion." },
+          .help = "D1 cadence in milliseconds, clamped to 100-120." },
         { .name = "D1 Status", .update = smoothaf_d1_status_update,
           .help = "D1 terminal status, series identity, validity and loss counters." },
-        { .name = "Measure Result", .update = smoothaf_measure_result_update,
-          .help = "Latest manual measurement; WAITING means queued on the monitor task." },
         { .name = "Focus Step", .select = smoothaf_step_select,
           .help = "Execute one explicitly requested focus step." },
-        { .name = "Direction", .priv = &smoothaf_direction_choice, .min = 0,
+        { .name = "Manual Direction", .priv = &smoothaf_direction_choice, .min = 0,
           .max = 1, .choices = CHOICES("Direction A", "Direction B"),
           .help = "Diagnostic/manual relative motor direction; does not control automatic Vlog AF." },
-        { .name = "Debug Logging", .priv = &smoothaf_log.enabled, .min = 0, .max = 1,
-          .help = "Record MOVE, MEASURE, CONTROLLER, ERROR and TASK-END events in RAM." },
+        { .name = "Focus Test", .select = menu_open_submenu,
+          .children = (struct menu_entry[]){
+            { .name = "Start Focus Test", .select = smoothaf_search_select,
+              .help = "Run the selected bounded controller; LiveView only." },
+            { .name = "Test Controller", .priv = &smoothaf_af_mode,
+              .min = SMOOTHAF_HC_LEGACY, .max = SMOOTHAF_AF_NORMAL,
+              .choices = CHOICES("Legacy HC", "Adaptive HC", "Normal AF"),
+              .help = "Manual Focus Test controller; AF Controller is independent." },
+            { .name = "Test Metric", .priv = &smoothaf_test_metric,
+              .min = SMOOTHAF_METRIC_SAD, .max = SMOOTHAF_METRIC_LAPLACIAN,
+              .choices = CHOICES("SAD", "Laplacian"),
+              .help = "Sharpness metric used only by Focus Test." },
+            { .name = "Test Step", .priv = &smoothaf_test_step, .min = 1, .max = 3,
+              .unit = UNIT_DEC, .help = "Physical step used only by Focus Test; default is 3." },
+            { .name = "Test Direction", .priv = &smoothaf_test_direction,
+              .min = SMOOTHAF_TEST_DIRECTION_AUTO, .max = SMOOTHAF_TEST_DIRECTION_B,
+              .choices = CHOICES("AUTO", "A", "B"),
+              .help = "AUTO probes both sides; A/B set the initial direction." },
+            { .name = "Test Status", .update = smoothaf_status_update },
+            { .name = "Test Result", .update = smoothaf_algorithm_last_result_update },
+            { .name = "AUTO Result", .update = smoothaf_test_auto_result_update },
+            { .name = "AUTO Commands", .update = smoothaf_test_auto_commands_update },
+            { .name = "AUTO Reversals", .update = smoothaf_test_auto_reversals_update },
+            { .name = "AUTO Scores", .update = smoothaf_test_auto_scores_update },
+            { .name = "AUTO Deltas", .update = smoothaf_test_auto_deltas_update },
+            { .name = "Test Duration", .update = smoothaf_algorithm_time_update },
+            { .name = "Test Commands", .update = smoothaf_test_commands_update },
+            { .name = "Best Score", .update = smoothaf_test_best_score_update },
+            { .name = "Best Logical Position", .update = smoothaf_test_best_position_update },
+            MENU_EOL,
+        } },
+        MENU_EOL,
+    } },
+    { .name = "Logger / FIO", .select = menu_open_submenu,
+      .children = (struct menu_entry[]){
         { .name = "Persistent Logger", .priv = &smoothaf_logger_enabled, .min = 0, .max = 1,
           .select = smoothaf_persist_logger_config_select,
-          .help = "Enable RAM logging of AF episodes (session/episode/command/measurement/timeout)." },
+          .help = "Enable RAM logging of AF episodes." },
         { .name = "Logger FIO Enable", .priv = &smoothaf_logger_fio_enabled, .min = 0, .max = 1,
           .select = smoothaf_persist_logger_config_select,
-          .help = "Enable file I/O backend for persistent SD logging (requires Persistent Logger ON)." },
+          .help = "Enable file I/O backend; independent of Enable." },
+        { .name = "Debug Logging", .priv = &smoothaf_log.enabled, .min = 0, .max = 1,
+          .help = "Record bounded diagnostic events in RAM." },
         { .name = "Logger Max File KB", .priv = &smoothaf_logger_max_file_kb, .min = 64, .max = 1024,
           .unit = UNIT_DEC, .help = "Maximum KB per log file before rotation." },
         { .name = "Logger Max Files", .priv = &smoothaf_logger_max_files, .min = 1, .max = SMOOTHAF_LOG_FIO_MAX_FILES,
-          .help = "Maximum number of preserved log files (SMTH000.LOG..SMTH999.LOG)." },
-        { .name = "Logger Fill Level", .update = smoothaf_logger_fill_update,
-          .help = "Current RAM ring buffer fill (0..255)." },
-        { .name = "Logger Dropped", .update = smoothaf_logger_dropped_update,
-          .help = "Records lost due to full buffer." },
-        { .name = "Logger FIO Errors", .update = smoothaf_logger_fio_errors_update,
-          .help = "FIO write errors (card unavailable, partial write, file full)." },
-        { .name = "Logger FIO Partials", .update = smoothaf_logger_fio_partials_update,
-          .help = "Partial FIO writes (buffer full during write)." },
-        { .name = "Logger FIO Files", .update = smoothaf_logger_fio_files_update,
-          .help = "Number of files created in the current FIO session." },
-        { .name = "Log Page", .update = smoothaf_diag_page_update,
-          .help = "EP/event page in the fixed RAM snapshot." },
-        { .name = "Log Entry", .update = smoothaf_diag_entry_update,
-          .help = "Read-only record; navigation never moves the lens." },
-        { .name = "Previous", .select = smoothaf_diag_previous_select,
-          .help = "Show the previous diagnostic record." },
-        { .name = "Next", .select = smoothaf_diag_next_select,
-          .help = "Show the next diagnostic record." },
-        { .name = "Clear History", .select = smoothaf_diag_clear_select,
-          .help = "Clear records and page tracking." },
+          .help = "Maximum preserved files SMTH000.LOG..SMTH999.LOG." },
+        { .name = "Logger Status", .select = menu_open_submenu,
+          .children = (struct menu_entry[]){
+            { .name = "Logger Fill Level", .update = smoothaf_logger_fill_update },
+            { .name = "Logger Dropped", .update = smoothaf_logger_dropped_update },
+            { .name = "Logger FIO Errors", .update = smoothaf_logger_fio_errors_update },
+            { .name = "Logger FIO Partials", .update = smoothaf_logger_fio_partials_update },
+            { .name = "Logger FIO Files", .update = smoothaf_logger_fio_files_update },
+            MENU_EOL,
+        } },
+        { .name = "RAM Log Viewer", .select = menu_open_submenu,
+          .children = (struct menu_entry[]){
+            { .name = "Log Page", .update = smoothaf_diag_page_update },
+            { .name = "Log Entry", .update = smoothaf_diag_entry_update },
+            { .name = "Previous", .select = smoothaf_diag_previous_select },
+            { .name = "Next", .select = smoothaf_diag_next_select },
+            { .name = "Clear History", .select = smoothaf_diag_clear_select },
+            { .name = "Dropped", .update = smoothaf_diag_dropped_update },
+            MENU_EOL,
+        } },
+        { .name = "Episode History", .select = menu_open_submenu,
+          .children = (struct menu_entry[]){
+            { .name = "EP Summary", .update = smoothaf_episode_summary_update },
+            { .name = "Previous EP", .select = smoothaf_episode_summary_previous_select },
+            { .name = "Next EP", .select = smoothaf_episode_summary_next_select },
+            MENU_EOL,
+        } },
+        MENU_EOL,
+    } },
+    { .name = "Diagnostics", .select = menu_open_submenu,
+      .children = (struct menu_entry[]){
+        { .name = "Status", .update = smoothaf_status_update },
+        { .name = "STOP", .select = smoothaf_stop_select,
+          .help = "Cancel future movement; a synchronous lens command may finish first." },
+        { .name = "Build Info", .update = smoothaf_build_info_update },
+        { .name = "AF Performance", .select = menu_open_submenu,
+          .children = (struct menu_entry[]){
+            { .name = "AF Session", .update = smoothaf_vlog_af_session_state_update },
+            { .name = "AF State", .update = smoothaf_vlog_af_state_update },
+            { .name = "EP Result", .update = smoothaf_vlog_af_result_update },
+            { .name = "EP Reason", .update = smoothaf_af_episode_reason_update },
+            { .name = "AF EPs Done", .update = smoothaf_af_episodes_completed_update },
+            { .name = "Move Attempts", .update = smoothaf_af_move_attempts_update },
+            { .name = "Lens Calls", .update = smoothaf_af_lens_calls_update },
+            { .name = "Move Success", .update = smoothaf_af_move_successes_update },
+            { .name = "AF CMDs This EP", .update = smoothaf_af_commands_episode_update },
+            { .name = "AUTO Probe CMDs", .update = smoothaf_af_auto_probe_commands_update },
+            { .name = "Algorithm CMDs", .update = smoothaf_af_algorithm_commands_update },
+            { .name = "Adaptive Budget", .update = smoothaf_adaptive_budget_status_update },
+            { .name = "AF CMDs Left", .update = smoothaf_vlog_af_available_update },
+            { .name = "Initial Score", .update = smoothaf_af_initial_score_update },
+            { .name = "Post Score", .update = smoothaf_af_post_move_score_update },
+            { .name = "Best Score", .update = smoothaf_af_best_score_update },
+            { .name = "Score Delta", .update = smoothaf_af_score_delta_update },
+            { .name = "Post Valid", .update = smoothaf_af_post_move_valid_update },
+            { .name = "Result Valid", .update = smoothaf_af_last_result_valid_update },
+            { .name = "Current Pos", .update = smoothaf_af_current_position_update },
+            { .name = "Best Pos", .update = smoothaf_af_best_position_update },
+            { .name = "AF Fail Streak", .update = smoothaf_af_consecutive_failures_update },
+            { .name = "AF CD Remain", .update = smoothaf_af_cooldown_update },
+            { .name = "AF Since Move", .update = smoothaf_vlog_af_last_command_update },
+            { .name = "Next EP Block", .update = smoothaf_af_next_block_update },
+            { .name = "Blur Recheck", .update = smoothaf_af_recheck_update },
+            { .name = "AF Armed", .update = smoothaf_af_continuous_update },
+            { .name = "AF Last Dir", .update = smoothaf_af_last_direction_update },
+            { .name = "Phys Move", .update = smoothaf_af_movement_update },
+            { .name = "CMD Block", .update = smoothaf_af_command_block_update },
+            { .name = "Last Block", .update = smoothaf_af_last_block_update },
+            { .name = "Before Error", .update = smoothaf_af_episode_state_before_error_update },
+            { .name = "Timeout Remain", .update = smoothaf_vlog_af_timeout_update },
+            { .name = "Last Move Result", .update = smoothaf_af_last_move_result_update },
+            MENU_EOL,
+        } },
+        { .name = "Monitor Performance", .select = menu_open_submenu,
+          .children = (struct menu_entry[]){
+            { .name = "Monitor Status", .update = smoothaf_monitor_status_update },
+            { .name = "SAD Score", .update = smoothaf_monitor_sad_update },
+            { .name = "Lap Score", .update = smoothaf_monitor_laplacian_update },
+            { .name = "Smooth Score", .update = smoothaf_monitor_smoothed_update },
+            { .name = "Ref Score", .update = smoothaf_monitor_reference_update },
+            { .name = "Possible Blur", .update = smoothaf_monitor_blur_update },
+            { .name = "Conf/Valid", .update = smoothaf_monitor_confidence_update },
+            { .name = "Samples", .update = smoothaf_monitor_samples_update },
+            { .name = "REC State", .update = smoothaf_movie_recording_update },
+            { .name = "Movie Dry Run", .update = smoothaf_movie_recording_update },
+            { .name = "Task State", .update = smoothaf_monitor_task_state_update },
+            { .name = "Actual Int", .update = smoothaf_monitor_actual_interval_update },
+            { .name = "Proc Dur", .update = smoothaf_monitor_last_duration_update },
+            { .name = "Avg Dur", .update = smoothaf_monitor_average_duration_update },
+            { .name = "Max Dur", .update = smoothaf_monitor_max_duration_update },
+            { .name = "Valid Samples", .update = smoothaf_monitor_valid_update },
+            { .name = "Invalid Samples", .update = smoothaf_monitor_invalid_update },
+            { .name = "Low Conf", .update = smoothaf_monitor_low_confidence_update },
+            { .name = "Blocked", .update = smoothaf_monitor_blocked_update },
+            { .name = "Skipped", .update = smoothaf_monitor_skipped_update },
+            { .name = "Overruns", .update = smoothaf_monitor_overruns_update },
+            { .name = "Last Error", .update = smoothaf_monitor_error_update },
+            MENU_EOL,
+        } },
+        { .name = "Algorithm Performance", .select = menu_open_submenu,
+          .children = (struct menu_entry[]){
+            { .name = "Algorithm", .update = smoothaf_algorithm_update },
+            { .name = "Search Phase", .update = smoothaf_algorithm_phase_update },
+            { .name = "Search Dir", .update = smoothaf_algorithm_direction_step_update },
+            { .name = "Search Step", .update = smoothaf_algorithm_direction_step_update },
+            { .name = "Best Score", .update = smoothaf_algorithm_best_score_update },
+            { .name = "Best Pos", .update = smoothaf_algorithm_best_position_update },
+            { .name = "Search Evol", .update = smoothaf_algorithm_search_evolution_update },
+            { .name = "Reversals", .update = smoothaf_algorithm_reversals_update },
+            { .name = "Converge Why", .update = smoothaf_algorithm_convergence_update },
+            { .name = "Algo Eval", .update = smoothaf_algorithm_evaluation_update },
+            { .name = "Eval Time", .update = smoothaf_algorithm_time_update },
+            { .name = "Last Algo Result", .update = smoothaf_algorithm_last_result_update },
+            { .name = "CMD Pos", .update = smoothaf_af_current_position_update },
+            { .name = "Lens Pos", .update = smoothaf_af_current_position_update },
+            MENU_EOL,
+        } },
         { .name = "Runtime Diagnostics", .select = menu_open_submenu,
           .children = smoothaf_runtime_menu },
-        { .name = "Dropped", .update = smoothaf_diag_dropped_update,
-          .help = "Events overwritten after the bounded RAM ring filled." },
-        { .name = "EP Summary", .update = smoothaf_episode_summary_update,
-          .help = "Newest preserved bounded episode summary; no physical confirmation is implied." },
-        { .name = "Previous EP", .select = smoothaf_episode_summary_previous_select },
-        { .name = "Next EP", .select = smoothaf_episode_summary_next_select },
         MENU_EOL,
     } },
-    { .name = "AF Performance", .select = menu_open_submenu,
-      .children = (struct menu_entry[]){
-        { .name = "AF Session", .update = smoothaf_vlog_af_session_state_update },
-        { .name = "AF State", .update = smoothaf_vlog_af_state_update },
-        { .name = "EP Result", .update = smoothaf_vlog_af_result_update },
-        { .name = "EP Reason", .update = smoothaf_af_episode_reason_update },
-        { .name = "AF EPs Done", .update = smoothaf_af_episodes_completed_update },
-        { .name = "Move Attempts", .update = smoothaf_af_move_attempts_update },
-        { .name = "Lens Calls", .update = smoothaf_af_lens_calls_update },
-        { .name = "Move Success", .update = smoothaf_af_move_successes_update },
-        { .name = "AF CMDs This EP", .update = smoothaf_af_commands_episode_update },
-        { .name = "AUTO Probe CMDs", .update = smoothaf_af_auto_probe_commands_update },
-        { .name = "Algorithm CMDs", .update = smoothaf_af_algorithm_commands_update },
-        { .name = "Adaptive Budget", .update = smoothaf_adaptive_budget_status_update,
-          .help = "Configured/effective snapshot, physical commands used/left, stage, selected step and sent step." },
-        { .name = "AF CMD Limit", .priv = &smoothaf_vlog_episode_limit,
-          .min = SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT, .max = SMOOTHAF_VLOG_AF_MAX_COMMANDS },
-        { .name = "AF CMDs Left", .update = smoothaf_vlog_af_available_update },
-        { .name = "Initial Score", .update = smoothaf_af_initial_score_update },
-        { .name = "Post Score", .update = smoothaf_af_post_move_score_update },
-        { .name = "Best Score", .update = smoothaf_af_best_score_update },
-        { .name = "Score Delta", .update = smoothaf_af_score_delta_update },
-        { .name = "Post Valid", .update = smoothaf_af_post_move_valid_update },
-        { .name = "Result Valid", .update = smoothaf_af_last_result_valid_update },
-        { .name = "Current Pos", .update = smoothaf_af_current_position_update },
-        { .name = "Best Pos", .update = smoothaf_af_best_position_update },
-        { .name = "AF Fail Streak", .update = smoothaf_af_consecutive_failures_update },
-        { .name = "AF CD Remain", .update = smoothaf_af_cooldown_update },
-        { .name = "AF Since Move", .update = smoothaf_vlog_af_last_command_update },
-        { .name = "Next EP Block", .update = smoothaf_af_next_block_update },
-        { .name = "Blur Recheck", .update = smoothaf_af_recheck_update },
-        { .name = "AF Armed", .update = smoothaf_af_continuous_update },
-        { .name = "AF Last Dir", .update = smoothaf_af_last_direction_update },
-        { .name = "Phys Move", .update = smoothaf_af_movement_update },
-        { .name = "CMD Block", .update = smoothaf_af_command_block_update },
-        { .name = "Last Block", .update = smoothaf_af_last_block_update },
-        { .name = "Before Error", .update = smoothaf_af_episode_state_before_error_update },
-        { .name = "Timeout Remain", .update = smoothaf_vlog_af_timeout_update },
-        { .name = "Last Move Result", .update = smoothaf_af_last_move_result_update },
-        MENU_EOL,
-    } },
-    { .name = "Monitor Performance", .select = menu_open_submenu,
-      .children = (struct menu_entry[]){
-        { .name = "Monitor Status", .update = smoothaf_monitor_status_update },
-        { .name = "SAD Score", .update = smoothaf_monitor_sad_update },
-        { .name = "Lap Score", .update = smoothaf_monitor_laplacian_update },
-        { .name = "Smooth Score", .update = smoothaf_monitor_smoothed_update },
-        { .name = "Ref Score", .update = smoothaf_monitor_reference_update },
-        { .name = "Possible Blur", .update = smoothaf_monitor_blur_update },
-        { .name = "Conf/Valid", .update = smoothaf_monitor_confidence_update },
-        { .name = "Samples", .update = smoothaf_monitor_samples_update },
-        { .name = "REC State", .update = smoothaf_movie_recording_update },
-        { .name = "Movie Dry Run", .update = smoothaf_movie_recording_update },
-        { .name = "Task State", .update = smoothaf_monitor_task_state_update },
-        { .name = "Actual Int", .update = smoothaf_monitor_actual_interval_update },
-        { .name = "Proc Dur", .update = smoothaf_monitor_last_duration_update },
-        { .name = "Avg Dur", .update = smoothaf_monitor_average_duration_update },
-        { .name = "Max Dur", .update = smoothaf_monitor_max_duration_update },
-        { .name = "Valid Samples", .update = smoothaf_monitor_valid_update },
-        { .name = "Invalid Samples", .update = smoothaf_monitor_invalid_update },
-        { .name = "Low Conf", .update = smoothaf_monitor_low_confidence_update },
-        { .name = "Blocked", .update = smoothaf_monitor_blocked_update },
-        { .name = "Skipped", .update = smoothaf_monitor_skipped_update },
-        { .name = "Overruns", .update = smoothaf_monitor_overruns_update },
-        { .name = "Last Error", .update = smoothaf_monitor_error_update },
-        MENU_EOL,
-    } },
-    { .name = "Algorithm Performance", .select = menu_open_submenu,
-      .children = (struct menu_entry[]){
-        { .name = "Algorithm", .update = smoothaf_algorithm_update },
-        { .name = "Search Phase", .update = smoothaf_algorithm_phase_update },
-        { .name = "Search Dir", .update = smoothaf_algorithm_direction_step_update },
-        { .name = "Search Step", .update = smoothaf_algorithm_direction_step_update },
-        { .name = "Best Score", .update = smoothaf_algorithm_best_score_update },
-        { .name = "Best Pos", .update = smoothaf_algorithm_best_position_update },
-        { .name = "Search Evol", .update = smoothaf_algorithm_search_evolution_update },
-        { .name = "Reversals", .update = smoothaf_algorithm_reversals_update },
-        { .name = "Converge Why", .update = smoothaf_algorithm_convergence_update },
-        { .name = "Algo Eval", .update = smoothaf_algorithm_evaluation_update },
-        { .name = "Eval Time", .update = smoothaf_algorithm_time_update },
-        { .name = "Last Algo Result", .update = smoothaf_algorithm_last_result_update },
-        { .name = "CMD Pos", .update = smoothaf_af_current_position_update },
-        { .name = "Lens Pos", .update = smoothaf_af_current_position_update },
-        MENU_EOL,
-    } },
-    { .name = "Focus Test", .select = menu_open_submenu,
-      .children = (struct menu_entry[]){
-        { .name = "Start Focus Test", .select = smoothaf_search_select,
-          .help = "Run the selected bounded controller; LiveView only." },
-        { .name = "AF Algorithm", .priv = &smoothaf_af_mode,
-          .min = SMOOTHAF_HC_LEGACY, .max = SMOOTHAF_AF_NORMAL,
-          .choices = CHOICES("Legacy HC", "Adaptive HC", "Normal AF"),
-          .help = "Manual Focus Test controller; Vlog AF is independent." },
-        { .name = "Test Metric", .priv = &smoothaf_test_metric,
-          .min = SMOOTHAF_METRIC_SAD, .max = SMOOTHAF_METRIC_LAPLACIAN,
-          .choices = CHOICES("SAD", "Laplacian"),
-          .help = "Sharpness metric used only by Focus Test." },
-        { .name = "Test Step", .priv = &smoothaf_test_step, .min = 1, .max = 3,
-          .unit = UNIT_DEC, .help = "Physical step used only by Focus Test; default is 3." },
-        { .name = "Test Direction", .priv = &smoothaf_test_direction,
-          .min = SMOOTHAF_TEST_DIRECTION_AUTO, .max = SMOOTHAF_TEST_DIRECTION_B,
-          .choices = CHOICES("AUTO", "A", "B"),
-          .help = "AUTO probes both sides; A/B set the initial direction." },
-        { .name = "Test Status", .update = smoothaf_status_update },
-        { .name = "Test Result", .update = smoothaf_algorithm_last_result_update },
-        { .name = "AUTO Result", .update = smoothaf_test_auto_result_update },
-        { .name = "AUTO CMDs", .update = smoothaf_test_auto_commands_update },
-        { .name = "AUTO Reversals", .update = smoothaf_test_auto_reversals_update },
-        { .name = "AUTO Scores", .update = smoothaf_test_auto_scores_update },
-        { .name = "AUTO Deltas", .update = smoothaf_test_auto_deltas_update },
-        { .name = "Test Duration", .update = smoothaf_algorithm_time_update },
-        { .name = "Test CMDs", .update = smoothaf_test_commands_update },
-        { .name = "Best Score", .update = smoothaf_test_best_score_update },
-        { .name = "Best Pos", .update = smoothaf_test_best_position_update },
-        MENU_EOL,
-    } },
-    { .name = "Status", .update = smoothaf_status_update },
-    { .name = "STOP", .select = smoothaf_stop_select,
-      .help = "Cancel future movement; a synchronous lens command may finish first." },
-    { .name = "Build Info", .update = smoothaf_build_info_update,
-      .help = "Deterministic source/configuration identifier for this module." },
 };
-
 static unsigned int smoothaf_init(void)
 {
     int duplicate_init = smoothaf_runtime_init_lifecycle != SMOOTHAF_INIT_LIFECYCLE_NONE;
@@ -6015,12 +6244,19 @@ static unsigned int smoothaf_init(void)
         smoothaf_vlog_af_mode > SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS)
         smoothaf_vlog_af_mode = SMOOTHAF_VLOG_AF_OFF;
     smoothaf_vlog_algorithm = smoothaf_algorithm_normalize(smoothaf_vlog_algorithm);
+    smoothaf_adaptive_stages = smoothaf_adaptive_stages ? 1 : 0;
+    /* Historical Current Vlog + Adaptive Stages is the Adaptive presentation;
+     * all other legacy combinations migrate deterministically by translation. */
+    smoothaf_adaptive_stages_active = smoothaf_adaptive_stages &&
+                                      smoothaf_vlog_algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG;
     smoothaf_vlog_algorithm_pending = smoothaf_vlog_algorithm;
     smoothaf_vlog_algorithm_active = smoothaf_vlog_algorithm;
+    smoothaf_adaptive_stages_pending = smoothaf_adaptive_stages_active;
+    smoothaf_adaptive_stages_pending_flag = 0;
     smoothaf_vlog_algorithm_pending_flag = 0;
     smoothaf_vlog_algorithm_episode = smoothaf_vlog_algorithm;
+    smoothaf_controller_selection_refresh();
     smoothaf_far_focus_recovery = smoothaf_far_focus_recovery ? 1 : 0;
-    smoothaf_adaptive_stages = smoothaf_adaptive_stages ? 1 : 0;
     smoothaf_adaptive_budget = smoothaf_stage_effective_budget(
         smoothaf_adaptive_budget);
     smoothaf_movie_automatic_session = 0;

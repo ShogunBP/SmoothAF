@@ -73,9 +73,9 @@ The build creates the Docker image, runs the host tests with `-TestOnly`, copies
 
 1. Load the module and confirm that no lens movement occurs during loading.
 2. Confirm `Enable` is off.
-3. Use `Diagnostic > Measure` for a read-only measurement.
+3. Use `Focus Tests > Measure` for a read-only measurement.
 4. Enable the module manually.
-5. Use `Diagnostic > Focus Step` for one controlled step.
+5. Use `Focus Tests > Focus Step` for one controlled step.
 6. Set `Step Size` only after considering the tested-lens limitations.
 7. Use `Focus Test` only after the single-step path is stable.
 8. Read `Status` for score, timing, blocking reason, task result, and `lens_focus()` diagnostics.

@@ -728,6 +728,96 @@ static void test_adaptive_hunting_trace(void)
           "lost texture maps to passive REACQUIRE, not a lens command");
 }
 
+static void test_adaptive_auto_then_candidate_hysteresis(void)
+{
+    struct smoothaf_vlog_af af;
+    const int auto_scores[] = { 1100, 1000, 900, 1000 };
+    int direction;
+    int step;
+    int i;
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+
+    smoothaf_episode_configure_adaptive(
+        &af, 1, 1, 1, 1, 5, 2, 1, 3,
+        SMOOTHAF_STAGE_BUDGET_DEFAULT);
+    smoothaf_vlog_af_set_auto_probe(&af, 1);
+
+    for (i = 0; i < 4; i++)
+    {
+        CHECK(smoothaf_episode_next_command(
+                  &af, SMOOTHAF_VLOG_DIRECTION_AUTO, 3, 3,
+                  &direction, &step) == 1 &&
+              step == 3,
+              "Adaptive Current Vlog AUTO exposes each bounded probe move");
+
+        smoothaf_episode_commit_move(&af, direction, step,
+                                     100u + (uint32_t)i * 200u);
+        smoothaf_episode_prepare_score(
+            &af, auto_scores[i], 200u + (uint32_t)i * 200u);
+        smoothaf_episode_on_auto_score(&af, auto_scores[i]);
+    }
+
+    CHECK(af.auto_probe_done &&
+          af.auto_probe_result == SMOOTHAF_AUTO_FIRST_IMPROVED &&
+          af.current_position == 0 &&
+          af.direction == 1,
+          "AUTO completes direction selection at the restored origin");
+
+    CHECK(af.best == 1000 &&
+          af.best_position == 0 &&
+          af.algorithm_commands == 0 &&
+          af.adaptive_movements == 0 &&
+          af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_SEARCHING,
+          "AUTO evidence does not create Adaptive focus history or convergence");
+
+    CHECK(smoothaf_episode_next_command(
+              &af, SMOOTHAF_VLOG_DIRECTION_AUTO, 3, 3,
+              &direction, &step) == 1 &&
+          af.adaptive_stage == SMOOTHAF_STAGE_EXTREME &&
+          step == 3 &&
+          af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_SEARCHING,
+          "Adaptive search starts at EXTREME only after AUTO completes");
+
+    smoothaf_episode_commit_move(&af, direction, step, 1000);
+    adaptive_result(&af, 1100, 1120);
+
+    CHECK(af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_SEARCHING &&
+          af.adaptive_stage == SMOOTHAF_STAGE_EXTREME &&
+          af.algorithm_commands == 1,
+          "the first post-AUTO improvement does not converge or enter HOLD");
+
+    CHECK(smoothaf_episode_next_command(
+              &af, SMOOTHAF_VLOG_DIRECTION_AUTO, 3, 3,
+              &direction, &step) == 1 &&
+          step == 2,
+          "Adaptive progression remains a bounded EXTREME refinement");
+
+    smoothaf_episode_commit_move(&af, direction, step, 1200);
+    adaptive_result(&af, 1095, 1320);
+
+    CHECK(af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CANDIDATE &&
+          af.adaptive_stage == SMOOTHAF_STAGE_HOLD &&
+          smoothaf_episode_next_command(
+              &af, SMOOTHAF_VLOG_DIRECTION_AUTO, 3, 3,
+              &direction, &step) == 2 &&
+          af.commands == 6,
+          "near-best post-AUTO evidence creates CANDIDATE and only requests confirmation");
+
+    CHECK(!smoothaf_vlog_af_adaptive_observe(&af, 1090, 1, 1, 1) &&
+          af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CANDIDATE,
+          "the first stationary confirmation remains provisional");
+
+    CHECK(smoothaf_vlog_af_adaptive_observe(&af, 1095, 1, 1, 1) &&
+          af.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CONVERGED &&
+          af.adaptive_stage == SMOOTHAF_STAGE_HOLD &&
+          af.episode_result == SMOOTHAF_VLOG_AF_RESULT_CONVERGED,
+          "only the second consistent stationary confirmation publishes HOLD");
+}
+
 static void test_adaptive_convergence_hold_and_reacquire(void)
 {
     struct smoothaf_vlog_af af;
@@ -964,6 +1054,7 @@ int main(void)
     test_recovery_position_is_episode_relative();
     test_other_controllers_use_same_seam();
     test_auto_direction_and_budget();
+    test_adaptive_auto_then_candidate_hysteresis();
     test_failed_move_rolls_back_controller();
     test_cancellation_phases();
     test_adaptive_score_ownership();

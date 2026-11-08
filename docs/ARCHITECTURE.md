@@ -14,7 +14,7 @@ See [Development](DEVELOPMENT.md) for integration and build inputs, [Research](R
 - Stop requests cooperative cancellation; a synchronous lens command already in flight may finish.
 - A task is reserved before `task_create()`; task-creation failure releases the reservation.
 - `smoothaf_sem` protects control state and diagnostic snapshots. VRAM reads and sleeps occur outside the semaphore.
-- Lens movement remains blocked in Movie Mode and recording. The sole recording exception is read-only Movie Dry Run for normal H.264; MF, Continuous AF, Follow Focus, Rack Focus and Focus Stacking remain blocked.
+- Physical movement in Movie/recording remains explicitly gated: only normal H.264 Movie with an authorized ACTIVE mode can reach the movement path; RAW/custom recording, MF, Continuous AF, Follow Focus, Rack Focus and Focus Stacking remain blocked. Movie Dry Run is read-only.
 - Timeout and cancellation are checked between synchronous lens commands. A `lens_focus()` command already in flight may finish.
 - Do not unload, reload or replace the module while a task is active. The Legacy loader does not provide a general task join/kill guarantee.
 
@@ -52,7 +52,7 @@ Each first-test local-search episode is limited to four commands and one reversa
 
 Debug Logging remains off by default and uses the fixed 32-entry circular history. Manual completed measurements preserve the v0.5 logging contract. Automatic samples update in-memory metrics only; the monitor logs only start/stop and important state transitions, not every sample. Snapshots and formatting occur outside extended hardware work. AF telemetry and history are fixed-size, volatile and RAM-only; episode timelines use bounded event and summary rings, with one terminal `COMPLETE` event per episode. The optional persistent logger records structured session/episode events in a fixed 256-record RAM ring. Its optional FIO consumer is disabled by default and is the only owner of card I/O and `FILE *`; AF and menu producers publish requests/records without touching the card. `Log Page`, `Log Entry`, `Previous`, `Next` and `Clear History` expose the bounded RAM snapshot, with clearing allowed only when no task is active.
 
-`Diagnostic > Measure` remains a single read-only LiveView sample and can run with `Enable=OFF`. The diagnostic viewer remains read-only with Previous/Next navigation and task-safe Clear History. The normal menu exposes only logger configuration and counters; concrete FIO calls remain isolated in the independent consumer task and are never reachable from AF or menu callbacks.
+`Focus Tests > Measure` remains a single read-only LiveView sample and can run with `Enable=OFF`. The diagnostic viewer remains read-only with Previous/Next navigation and task-safe Clear History. The normal menu exposes only logger configuration and counters; concrete FIO calls remain isolated in the independent consumer task and are never reachable from AF or menu callbacks.
 
 ## Canon AF Assist boundary
 
