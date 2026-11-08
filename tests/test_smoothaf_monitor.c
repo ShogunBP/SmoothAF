@@ -1732,6 +1732,23 @@ static void test_command_budgets_and_deadline(void)
           "later commands cannot extend the episode deadline");
 }
 
+static void test_operation_mode_policy(void)
+{
+    CHECK(SMOOTHAF_OPERATION_AUTO == 0 && SMOOTHAF_OPERATION_EPISODE == 1,
+          "operation mode values are stable persisted policy values");
+    CHECK(smoothaf_operation_mode_normalize(SMOOTHAF_OPERATION_AUTO) ==
+              SMOOTHAF_OPERATION_AUTO &&
+          smoothaf_operation_mode_normalize(SMOOTHAF_OPERATION_EPISODE) ==
+              SMOOTHAF_OPERATION_EPISODE,
+          "operation mode normalization preserves AUTO and EPISODE");
+    CHECK(smoothaf_operation_mode_normalize(-1) == SMOOTHAF_OPERATION_AUTO &&
+          smoothaf_operation_mode_normalize(99) == SMOOTHAF_OPERATION_AUTO,
+          "unknown operation modes safely default to AUTO");
+    CHECK(smoothaf_operation_allows_automatic_episode(SMOOTHAF_OPERATION_AUTO) &&
+          !smoothaf_operation_allows_automatic_episode(SMOOTHAF_OPERATION_EPISODE),
+          "only AUTO permits automatic episode creation");
+}
+
 static void test_failure_policy_does_not_reset_on_valid_sample(void)
 {
     struct smoothaf_vlog_af af;
@@ -1804,6 +1821,7 @@ int main(void)
     test_no_concurrent_commands();
     test_controller_lock_is_convergence();
     test_command_budgets_and_deadline();
+    test_operation_mode_policy();
     test_failure_policy_does_not_reset_on_valid_sample();
 
     smoothaf_vlog_af_init(&af);

@@ -61,6 +61,23 @@
 #define SMOOTHAF_VLOG_AF_ACTIVE           2
 #define SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS 3
 
+/* Operation policy is independent from AF Mode.  AF Mode retains the
+ * historical execution permissions; this policy only decides whether the
+ * monitor may create a new episode without an explicit Start AF request. */
+#define SMOOTHAF_OPERATION_AUTO           0
+#define SMOOTHAF_OPERATION_EPISODE        1
+
+static inline int smoothaf_operation_mode_normalize(int mode)
+{
+    return mode == SMOOTHAF_OPERATION_EPISODE
+         ? SMOOTHAF_OPERATION_EPISODE : SMOOTHAF_OPERATION_AUTO;
+}
+
+static inline int smoothaf_operation_allows_automatic_episode(int mode)
+{
+    return smoothaf_operation_mode_normalize(mode) == SMOOTHAF_OPERATION_AUTO;
+}
+
 #define SMOOTHAF_VLOG_AF_WAITING   0
 #define SMOOTHAF_VLOG_AF_PROBING   1
 #define SMOOTHAF_VLOG_AF_SETTLING  2

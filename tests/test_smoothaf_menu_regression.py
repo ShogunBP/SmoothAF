@@ -20,19 +20,23 @@ def test_menu_shape_and_lifecycle():
     menu = menu.split("static unsigned int smoothaf_init", 1)[0]
     assert "MENU_EOL" in menu
 
-    # The registered root is deliberately flat and has exactly eight entries.
-    root = menu.split('    { .name = "Autofocus"', 1)[0]
-    assert root.count('{ .name = "') == 3
+    # The registered root is deliberately flat and has exactly eleven entries.
     top_names = [
-        "Enable", "AF Controller", "AF Mode", "Autofocus", "Timing",
-        "Focus Tests", "Logger / FIO", "Diagnostics",
+        "Enable", "AF Controller", "AF Operation", "Monitoring", "Start AF",
+        "Smart AF", "Classic AF", "Timing", "Focus Tests", "Logger / FIO",
+        "Diagnostics",
     ]
+    direct_names = re.findall(r'^    \{ \.name = "([^"]+)"', menu, re.MULTILINE)
+    assert direct_names == top_names
     top_positions = [menu.index('{ .name = "' + name + '"') for name in top_names]
     assert top_positions == sorted(top_positions)
-    assert 'CHOICES("Adaptive", "Classic Vlog", "Legacy HC", "Adaptive HC", "Normal AF")' in menu
+    assert '"STOP"' in menu and menu.index('{ .name = "STOP"') > menu.index('{ .name = "Diagnostics"')
+    assert 'CHOICES("Smart AF", "Classic AF", "Legacy HC", "Adaptive HC", "Normal AF")' in menu
     assert 'static int smoothaf_controller_selection;' in source
     assert 'CHOICES("OFF", "DRY RUN", "ACTIVE", "ACTIVE CONTINUOUS")' in menu
     assert 'static CONFIG_INT("smoothaf.vlog_af_mode"' in source
+    assert 'static CONFIG_INT("smoothaf.operation_mode"' in source
+    assert 'SMOOTHAF_OPERATION_AUTO' in source and 'SMOOTHAF_OPERATION_EPISODE' in source
     assert 'static CONFIG_INT("smoothaf.vlog_algorithm"' in source
     assert 'static CONFIG_INT("smoothaf.vlog_algorithm_pending"' in source
     assert 'static CONFIG_INT("smoothaf.adaptive_stages"' in source
@@ -40,19 +44,24 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_controller_from_config' in source
     assert 'smoothaf_controller_for_state' in source
     assert 'smoothaf_adaptive_stages_pending_flag' in source
-    assert 'MODULE_CONFIG(smoothaf_vlog_af_mode)' in source
     assert source.count('CONFIG_INT(') == source.count('MODULE_CONFIG(')
 
-    autofocus = menu.split('{ .name = "Autofocus"', 1)[1].split('    { .name = "Timing"', 1)[0]
-    for name in (
-        '"Monitoring"', '"Start AF Episode"', '"AF Direction"', '"AF Metric"',
-        '"AF CMD Limit"', '"Adaptive Settings"', '"Non-Adaptive Settings"',
-        '"Session State"', '"AF State"', '"EP Result"', '"Current Block"',
-        '"Last EP Reason"', '"EP Lifecycle"', '"No-EP Cancels"',
-    ):
-        assert name in autofocus
-    assert 'smoothaf_vlog_episode_limit' in autofocus
-    assert 'smoothaf_monitor_toggle_select' in autofocus
+    operation = menu.split('{ .name = "AF Operation"', 1)[1].split('    { .name = "Monitoring"', 1)[0]
+    for name in ('"Mode"', '"AF Mode"', '"Operation Status"', '"Episode Status"'):
+        assert name in operation
+    assert 'smoothaf_monitor_toggle_select' in source
+    assert 'smoothaf_start_af_select' in source
+
+    smart = menu.split('{ .name = "Smart AF"', 1)[1].split('    { .name = "Classic AF"', 1)[0]
+    classic = menu.split('{ .name = "Classic AF"', 1)[1].split('    { .name = "Timing"', 1)[0]
+    for name in ('"AF Direction"', '"AF Metric"', '"Adaptive Budget"', '"Extreme Travel"',
+                 '"Medium Step"', '"Fine Step"', '"Far Focus Recovery"',
+                 '"Current Block"', '"Last EP Reason"'):
+        assert name in smart
+    for name in ('"AF Direction"', '"AF Metric"', '"Vlog Step"', '"AF CMD Limit"',
+                 '"Far Focus Recovery"', '"Classic Status"', '"CMDs Used / Left"',
+                 '"Current Block"', '"Last EP Reason"'):
+        assert name in classic
 
     timing = menu.split('{ .name = "Timing"', 1)[1].split('    { .name = "Focus Tests"', 1)[0]
     for name in ('"Monitor Interval"', '"Configured Interval"', '"Post-Move Settle"',
@@ -79,11 +88,13 @@ def test_menu_shape_and_lifecycle():
             assert name in logger
 
     diagnostics = menu.split('{ .name = "Diagnostics"', 1)[1]
-    for name in ('"Status"', '"STOP"', '"Build Info"', '"AF Performance"',
+    for name in ('"Status"', '"LiveView Overlay"', '"STOP"', '"Build Info"', '"AF Performance"',
                  '"Monitor Performance"', '"Algorithm Performance"',
                  '"Runtime Diagnostics"'):
         assert name in diagnostics
     assert 'smoothaf_runtime_menu' in diagnostics
+    assert 'smoothaf_overlay_reserved_update' in source
+    assert 'get_yuv422_vram' not in diagnostics.split('"LiveView Overlay"', 1)[1].split('"STOP"', 1)[0]
 
     assert 'menu_add("SmoothAF Runtime", smoothaf_runtime_init_menu, COUNT(smoothaf_runtime_init_menu));' in source
     assert 'menu_add("SmoothAF", smoothaf_menu, COUNT(smoothaf_menu));' in source
