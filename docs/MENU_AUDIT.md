@@ -138,11 +138,14 @@ The implementation preserves the source inventory rather than silently deleting 
 | Runtime Diagnostics | Diagnostics > Runtime Diagnostics | all 26 entries retained |
 | Temporary runtime init | `SmoothAF Runtime` | all 12 entries and registration/removal lifecycle retained |
 
-The source still declares 29 `CONFIG_INT` keys. No new five-value persisted configuration key was added. The original 145 operational capability inventory is represented by the final tree and the existing callback implementations; renamed or consolidated presentation entries are listed above, with diagnostics retained under their appropriate status submenu.
+The implementation distinguishes three kinds of entries: operational capabilities (actions and editable settings), navigation nodes (grouping submenus), and derived indicators (read-only status/performance values). The current source contains 161 named menu entries in total; this is not intended to equal the historical 145-capability inventory because navigation and derived indicators are counted in the source tree as well. Preservation is therefore established by the capability/callback table above and by the runtime/menu tests, not by raw entry-count equality.
+
+The source declares 29 `CONFIG_INT` keys and registers all 29 in `MODULE_CONFIGS_START()`, including `smoothaf_vlog_af_mode`. No new five-value persisted configuration key was added. The original persisted names, defaults, and historical algorithm values remain unchanged.
 
 ## Safety and compatibility notes
 
-- Monitoring is not stopped by `Enable=OFF`; physical movement remains gated by Enable and the existing technical gates.
-- Controller changes do not rewrite an armed episode. Adaptive and Classic Vlog transitions use the same safe-boundary mechanism.
+- Monitoring is not stopped by `Enable=OFF`; physical movement remains gated by Enable and the existing technical gates. `STOP` separately requests cancellation and monitor-task shutdown.
+- `Enable=OFF` invalidates the current authorization generation; a later `Enable=ON` cannot revive that episode. A new episode must be armed after the terminal boundary.
+- Controller changes do not rewrite an armed episode. Adaptive and Classic Vlog transitions use the same safe-boundary mechanism and are applied after terminal publication.
 - Preferences are not reset when moving between controllers. Adaptive Stages is effective only for Current Vlog and is never applied to the three historical alternative algorithms.
 - Logger/FIO formats, rotation, RAM ring behavior, persistence keys, thresholds, budgets, stages, cooldown, settle, scheduler, STOP, cancellation, and lens-call gates are unchanged.

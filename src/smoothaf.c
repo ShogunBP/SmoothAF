@@ -33,6 +33,7 @@
 #include "smoothaf_stage.h"
 #include "smoothaf_measurement.h"
 #include "smoothaf_measure_task.h"
+#include "smoothaf_authorization.h"
 
 #define SMOOTHAF_HC_LEGACY       0
 #define SMOOTHAF_HC_ADAPTIVE     1
@@ -184,6 +185,7 @@ static volatile int smoothaf_cancel;
 static volatile int smoothaf_task_running;
 static volatile int smoothaf_task_stop_requested;
 static volatile int smoothaf_task_exited = 1;
+static struct smoothaf_authorization smoothaf_authorization;
 static volatile int smoothaf_last_score;
 static volatile int smoothaf_last_sad;
 static volatile int smoothaf_last_laplacian;
@@ -933,6 +935,7 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
         return;
     }
     smoothaf_af_episode_complete = 1;
+    smoothaf_authorization_end_episode(&smoothaf_authorization);
     summary.episode_id = smoothaf_af_episode_id;
     summary.started_ms = smoothaf_vlog_af.started_ms;
     summary.ended_ms = ended_ms;
@@ -1004,6 +1007,9 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
         SMOOTHAF_EPISODE_EVENT_CAPACITY].relation = smoothaf_af_decision_relation;
     smoothaf_af_episode_summary_pending = 0;
     smoothaf_unlock();
+    /* The episode is terminal now; apply a controller selection that was
+     * deferred while this episode was armed or awaiting a result. */
+    smoothaf_vlog_algorithm_apply_at_episode_boundary();
 }
 
 static void smoothaf_episode_begin(smoothaf_episode_event_type_t type)
@@ -1093,6 +1099,7 @@ static void smoothaf_persist_session_end(uint8_t reason)
 static int smoothaf_episode_cancel_requested(void)
 {
     return smoothaf_cancel || smoothaf_task_stop_requested ||
+           smoothaf_authorization_expired(&smoothaf_authorization) ||
            smoothaf_vlog_af_should_cancel(&smoothaf_vlog_af,
                                           smoothaf_vlog_af_mode) ||
            ((smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE ||
@@ -1164,12 +1171,14 @@ static void smoothaf_episode_stop(void)
                       smoothaf_vlog_af.continuous_armed))
         smoothaf_vlog_af.episode_result = SMOOTHAF_VLOG_AF_RESULT_CANCELLED;
     smoothaf_vlog_af_stop(&smoothaf_vlog_af);
+    smoothaf_authorization_end_episode(&smoothaf_authorization);
     if (!smoothaf_af_episode_executable)
     {
         smoothaf_af_episode_complete = 1;
         smoothaf_persist_episode_started = 0;
         smoothaf_persist_no_episode_cancellations(
             ended_ms, SMOOTHAF_MOVIE_REJECT_SOURCE_CANCEL_PATH);
+        smoothaf_vlog_algorithm_apply_at_episode_boundary();
         return;
     }
     smoothaf_af_commands_episode = (int)smoothaf_vlog_af.commands;
@@ -1712,6 +1721,7 @@ static void smoothaf_movie_start_automatic(void)
                                     smoothaf_monitor.score);
     smoothaf_vlog_af_set_auto_probe(&smoothaf_vlog_af,
                                     smoothaf_vlog_direction_auto_selected());
+    smoothaf_authorization_begin_episode(&smoothaf_authorization);
     smoothaf_episode_begin(SMOOTHAF_EPISODE_EVENT_ARM);
     smoothaf_movie_automatic_session = 1;
     smoothaf_movie_start_pending = 0;
@@ -1813,7 +1823,8 @@ static int smoothaf_block_reason(void)
 static int smoothaf_lens_call_block_reason(void)
 {
     uint32_t now;
-    if (smoothaf_cancel || smoothaf_task_stop_requested)
+    if (smoothaf_cancel || smoothaf_task_stop_requested ||
+        smoothaf_authorization_expired(&smoothaf_authorization))
         return SMOOTHAF_BLOCK_CANCELLED;
     now = (uint32_t)get_ms_clock();
     if (smoothaf_vlog_af.armed && smoothaf_vlog_af.command_started &&
@@ -3122,6 +3133,7 @@ static void smoothaf_monitor_task(void)
                                                smoothaf_vlog_episode_limit);
             smoothaf_vlog_configure_adaptive_episode(
                 acquire_continuous, sample.confident);
+            smoothaf_authorization_begin_episode(&smoothaf_authorization);
             smoothaf_episode_begin(acquire_continuous
                                    ? SMOOTHAF_EPISODE_EVENT_ACQUIRE
                                    : SMOOTHAF_EPISODE_EVENT_BLUR);
@@ -4975,6 +4987,8 @@ static MENU_SELECT_FUNC(smoothaf_vlog_af_episode_select)
         smoothaf_vlog_af_set_episode_limit(&smoothaf_vlog_af,
                                            smoothaf_vlog_episode_limit);
     }
+    smoothaf_authorization_prepare_explicit_episode(&smoothaf_authorization);
+    smoothaf_authorization_begin_episode(&smoothaf_authorization);
     smoothaf_episode_begin(SMOOTHAF_EPISODE_EVENT_ARM);
     smoothaf_vlog_configure_adaptive_episode(
         smoothaf_monitor.state == SMOOTHAF_MONITOR_POSSIBLE_BLUR,
@@ -5645,6 +5659,7 @@ static void smoothaf_disable_runtime(void)
     int monitor_was_enabled = smoothaf_monitor.enabled;
     int monitor_task = monitor_was_enabled && smoothaf_task_running;
     smoothaf_enabled = 0;
+    smoothaf_authorization_invalidate(&smoothaf_authorization);
     if (monitor_task)
     {
         /* Enable is movement authorization, not the monitor switch.  The
@@ -5687,8 +5702,9 @@ static void smoothaf_enable_select(void *priv, int delta)
         smoothaf_cancel = 0;
         smoothaf_task_stop_requested = 0;
         smoothaf_d1_gate_clear_stop(&smoothaf_d1_gate);
-        if (smoothaf_status == SMOOTHAF_STATUS_CANCELLED ||
-            smoothaf_status == SMOOTHAF_STATUS_IDLE)
+        if (!smoothaf_authorization_expired(&smoothaf_authorization) &&
+            (smoothaf_status == SMOOTHAF_STATUS_CANCELLED ||
+             smoothaf_status == SMOOTHAF_STATUS_IDLE))
             smoothaf_status = SMOOTHAF_STATUS_IDLE;
     }
 }
@@ -5697,7 +5713,12 @@ static MENU_SELECT_FUNC(smoothaf_stop_select)
 {
     (void)priv;
     (void)delta;
-    smoothaf_disable_runtime();
+    smoothaf_authorization_invalidate(&smoothaf_authorization);
+    smoothaf_enabled = 0;
+    smoothaf_request_episode_stop();
+    smoothaf_cancel_pending_measure();
+    smoothaf_movie_automatic_session = 0;
+    smoothaf_movie_start_pending = 0;
 }
 
 /* Emergency stop does not acquire smoothaf_sem: it remains usable while a
@@ -6165,6 +6186,7 @@ static unsigned int smoothaf_init(void)
     smoothaf_runtime_init_stage = SMOOTHAF_INIT_STAGE_READY;
     smoothaf_runtime_stage = SMOOTHAF_RUNTIME_STAGE_READY;
     smoothaf_enabled = 0;
+    smoothaf_authorization_init(&smoothaf_authorization);
     smoothaf_cancel = 0;
     smoothaf_task_running = 0;
     smoothaf_task_stop_requested = 0;
@@ -6437,6 +6459,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(smoothaf_af_mode)
     MODULE_CONFIG(smoothaf_vlog_algorithm)
     MODULE_CONFIG(smoothaf_vlog_algorithm_pending)
+    MODULE_CONFIG(smoothaf_vlog_af_mode)
     MODULE_CONFIG(smoothaf_monitor_interval)
     MODULE_CONFIG(smoothaf_post_move_settle)
     MODULE_CONFIG(smoothaf_vlog_episode_limit)

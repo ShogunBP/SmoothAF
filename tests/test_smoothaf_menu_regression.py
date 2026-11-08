@@ -40,6 +40,8 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_controller_from_config' in source
     assert 'smoothaf_controller_for_state' in source
     assert 'smoothaf_adaptive_stages_pending_flag' in source
+    assert 'MODULE_CONFIG(smoothaf_vlog_af_mode)' in source
+    assert source.count('CONFIG_INT(') == source.count('MODULE_CONFIG(')
 
     autofocus = menu.split('{ .name = "Autofocus"', 1)[1].split('    { .name = "Timing"', 1)[0]
     for name in (
@@ -105,6 +107,9 @@ def test_menu_shape_and_lifecycle():
     assert runtime_add < sem_create < operational_add
     assert 'smoothaf_can_start(smoothaf_enabled' in source
     assert 'smoothaf_disable_runtime();' in source
+    assert 'smoothaf_request_episode_stop();' in source
+    assert 'smoothaf_authorization_invalidate(&smoothaf_authorization);' in source
+    assert 'smoothaf_authorization_expired(&smoothaf_authorization)' in source
     assert 'smoothaf_monitor_toggle_update' in source
     assert 'smoothaf_af_episode_lifecycle_update' in source
     assert 'smoothaf_af_no_episode_cancellations_update' in source
@@ -169,6 +174,14 @@ def test_controller_translation_and_pending_contract():
     assert "smoothaf_adaptive_stages_pending_flag" in boundary
     assert "smoothaf_vlog_af.armed || smoothaf_vlog_af.awaiting_result" in boundary
     assert "smoothaf_adaptive_stages_active = selected_adaptive" in boundary
+    summary = source.split("static void smoothaf_episode_summary_publish", 1)[1].split(
+        "static void smoothaf_episode_begin", 1
+    )[0]
+    assert "smoothaf_authorization_end_episode(&smoothaf_authorization);" in summary
+    assert "smoothaf_vlog_algorithm_apply_at_episode_boundary();" in summary
+    assert summary.index("smoothaf_authorization_end_episode") < summary.index(
+        "smoothaf_vlog_algorithm_apply_at_episode_boundary"
+    )
     assert 'CONFIG_INT("smoothaf.controller' not in source
 
 
