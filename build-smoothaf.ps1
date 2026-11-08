@@ -5,7 +5,8 @@ param(
     [switch]$Clean,
     [switch]$Release,
     [string]$LegacyRoot = $env:SMOOTHAF_LEGACY_ROOT,
-    [string]$SymbolSource = $env:SMOOTHAF_SYMBOL_SOURCE
+    [string]$SymbolSource = $env:SMOOTHAF_SYMBOL_SOURCE,
+    [string]$ArmVerifyDestination = $env:SMOOTHAF_ARM_VERIFY_DESTINATION
 )
 
 Set-StrictMode -Version Latest
@@ -20,8 +21,23 @@ $Dockerfile = Join-Path $ProjectRoot 'docker\Dockerfile'
 $Image = 'smoothaf-legacy-build:bookworm'
 $OutputRoot = Join-Path $ProjectRoot 'artifacts'
 $ModulePath = Join-Path $OutputRoot 'versions\v0.8\smoothaf.mo'
-$ArmVerifyRoot = Join-Path $OutputRoot 'arm-verify'
+if (-not [string]::IsNullOrWhiteSpace($ArmVerifyDestination) -and
+    -not [IO.Path]::IsPathRooted($ArmVerifyDestination)) {
+    throw "-ArmVerifyDestination must be an absolute path: $ArmVerifyDestination"
+}
+$ArmVerifyRoot = if ([string]::IsNullOrWhiteSpace($ArmVerifyDestination)) {
+    Join-Path $OutputRoot 'arm-verify'
+} elseif (Test-Path -LiteralPath $ArmVerifyDestination) {
+    (Resolve-Path -LiteralPath $ArmVerifyDestination).Path
+} else {
+    [IO.Path]::GetFullPath($ArmVerifyDestination)
+}
+$ArmVerifyRoot = [IO.Path]::GetFullPath($ArmVerifyRoot)
+if ((Split-Path -Leaf $ArmVerifyRoot) -ne 'arm-verify') {
+    throw "-ArmVerifyDestination must name an arm-verify directory: $ArmVerifyRoot"
+}
 $ArmVerifyModulePath = Join-Path $ArmVerifyRoot 'smoothaf.mo'
+$ArmVerifyArtifactsRoot = Split-Path -Parent $ArmVerifyRoot
 $ShortCommit = (& git -c core.autocrlf=true -C $ProjectRoot rev-parse --short=12 HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($ShortCommit)) { throw 'Unable to determine source commit for Build ID.' }
 $Dirty = (& git -c core.autocrlf=true -C $ProjectRoot status --porcelain)
@@ -63,10 +79,70 @@ function Run-Docker([string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "Docker failed with exit code $LASTEXITCODE." }
 }
 
-function Invoke-ArtifactsValidation {
+function Invoke-ArtifactsValidation([string]$ArtifactsRoot = $OutputRoot) {
     Require-Command 'python'
-    & python -B (Join-Path $ProjectRoot 'tools\validate_artifacts.py') --artifacts-root $OutputRoot --repo-root $ProjectRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Artifacts policy validation failed.' }
+    & python -B (Join-Path $ProjectRoot 'tools\validate_artifacts.py') --artifacts-root $ArtifactsRoot --repo-root $ProjectRoot
+    if ($LASTEXITCODE -ne 0) { throw "Artifacts policy validation failed for $ArtifactsRoot." }
+}
+
+function Get-FileSha256([string]$Path) {
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Publish-ArmVerifyArtifact([string]$SourceModule, [string]$BuildId, [string]$Commit) {
+    $sourceFullPath = (Resolve-Path -LiteralPath $SourceModule).Path
+    if (-not (Test-Path -LiteralPath $sourceFullPath -PathType Leaf)) {
+        throw "ARM build output not found: $SourceModule"
+    }
+    $sourceBytes = [IO.File]::ReadAllBytes($sourceFullPath)
+    $sourceSha = Get-FileSha256 $sourceFullPath
+    $sourceSize = $sourceBytes.Length
+    New-Item -ItemType Directory -Path $ArmVerifyRoot -Force | Out-Null
+    New-Item -ItemType Directory -Path $ArmVerifyArtifactsRoot -Force | Out-Null
+
+    if (Test-Path -LiteralPath $ArmVerifyModulePath -PathType Leaf) {
+        $oldSha = Get-FileSha256 $ArmVerifyModulePath
+        $oldMetadata = Join-Path $ArmVerifyRoot 'ARTIFACT_METADATA.md'
+        $oldBuildId = 'unknown'
+        if (Test-Path -LiteralPath $oldMetadata -PathType Leaf) {
+            $oldText = Get-Content -LiteralPath $oldMetadata -Raw
+            $oldMatch = [regex]::Match($oldText, '(?m)^- Build ID:\s*(.+)$')
+            if ($oldMatch.Success) { $oldBuildId = $oldMatch.Groups[1].Value.Trim() }
+        }
+        $backupKey = ($oldBuildId -replace '[^A-Za-z0-9_.-]', '_')
+        if ([string]::IsNullOrWhiteSpace($backupKey) -or $backupKey -eq 'unknown') { $backupKey = $oldSha }
+        $backupRoot = Join-Path $ArmVerifyArtifactsRoot (Join-Path 'backups\arm-verify' $backupKey)
+        if (Test-Path -LiteralPath $backupRoot) {
+            $backupRoot = Join-Path $ArmVerifyArtifactsRoot (Join-Path 'backups\arm-verify' ($backupKey + '-' + $oldSha.Substring(0, 12)))
+        }
+        New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
+        $backupModule = Join-Path $backupRoot 'smoothaf.mo'
+        if (Test-Path -LiteralPath $backupModule) {
+            throw "Refusing to overwrite existing ARM backup: $backupModule"
+        }
+        Copy-Item -LiteralPath $ArmVerifyModulePath -Destination $backupModule
+        if (Test-Path -LiteralPath $oldMetadata -PathType Leaf) {
+            $backupMetadata = Join-Path $backupRoot 'ARTIFACT_METADATA.md'
+            if (Test-Path -LiteralPath $backupMetadata) {
+                throw "Refusing to overwrite existing ARM backup metadata: $backupMetadata"
+            }
+            Copy-Item -LiteralPath $oldMetadata -Destination $backupMetadata
+        }
+        Set-Content -LiteralPath (Join-Path $backupRoot 'BACKUP_PROVENANCE.md') -Encoding utf8 -Value @(
+            '# ARM verification backup', '',
+            "- Source path: $ArmVerifyModulePath",
+            "- Previous SHA-256: $oldSha",
+            "- Previous Build ID: $oldBuildId",
+            "- Preserved before publishing: $BuildId",
+            '- Status: historical backup; not an installation candidate'
+        )
+    }
+
+    Copy-Item -LiteralPath $sourceFullPath -Destination $ArmVerifyModulePath -Force
+    $publishedSha = Get-FileSha256 $ArmVerifyModulePath
+    if ($publishedSha -ne $sourceSha) { throw "Published ARM artifact hash mismatch: $publishedSha != $sourceSha" }
+    Write-ArtifactMetadata -ArtifactPath $ArmVerifyModulePath -BuildId $BuildId -Commit $Commit -Target 'Canon 600D / 600D.102' -Obs 'ON' -Size $sourceSize -Sha256 $publishedSha -Status 'ARM verification build; physical execution not established; not a public release'
+    return @{ Size = $sourceSize; Sha256 = $publishedSha; Path = $ArmVerifyModulePath }
 }
 
 function Write-ArtifactMetadata(
@@ -93,7 +169,12 @@ function Write-ArtifactMetadata(
     )
 }
 
-Invoke-ArtifactsValidation
+$ValidationArtifactsRoot = if ([string]::IsNullOrWhiteSpace($ArmVerifyDestination)) {
+    $OutputRoot
+} else {
+    $ArmVerifyArtifactsRoot
+}
+Invoke-ArtifactsValidation $ValidationArtifactsRoot
 Require-Command 'docker'
 & docker info --format '{{.ServerVersion}}' *> $null
 if ($LASTEXITCODE -ne 0) { throw 'Docker Desktop is not running.' }
@@ -148,19 +229,13 @@ if ($ArmVerify) {
         Run-Docker @('run', '--rm', '--mount', $mount, '--workdir', '/src/legacy/modules/smoothaf', $Image, 'sh', '-c', 'make clean all PYTHON=python3 V=1 CFLAG_USER=-DSMOOTHAF_OBSERVABILITY_ENABLED=1')
         $built = Join-Path $integration 'smoothaf.mo'
         if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw 'ARM verification completed without producing smoothaf.mo.' }
-        New-Item -ItemType Directory -Path $ArmVerifyRoot -Force | Out-Null
-        if (Test-Path -LiteralPath $ArmVerifyModulePath) {
-            throw "Refusing to overwrite existing ARM verification artifact: $ArmVerifyModulePath"
-        }
-        Copy-Item -LiteralPath $built -Destination $ArmVerifyModulePath
-        $bytes = [IO.File]::ReadAllBytes($ArmVerifyModulePath)
-        $sha = ([BitConverter]::ToString(([Security.Cryptography.SHA256]::Create().ComputeHash($bytes))).Replace('-', '').ToLowerInvariant())
-        Write-ArtifactMetadata -ArtifactPath $ArmVerifyModulePath -BuildId $buildId -Commit $ShortCommit -Target 'Canon 600D / 600D.102' -Obs 'ON' -Size $bytes.Length -Sha256 $sha -Status 'ARM verification build; physical execution not established; not a public release'
-        Invoke-ArtifactsValidation
-        Write-Output "ARM_VERIFY_SIZE=$($bytes.Length)"
-        Write-Output "ARM_VERIFY_SHA256=$sha"
+        $published = Publish-ArmVerifyArtifact -SourceModule $built -BuildId $buildId -Commit $ShortCommit
+        Invoke-ArtifactsValidation $ArmVerifyArtifactsRoot
+        Write-Output "ARM_VERIFY_SIZE=$($published.Size)"
+        Write-Output "ARM_VERIFY_SHA256=$($published.Sha256)"
         Write-Output "ARM_VERIFY_BUILD_ID=$buildId"
-        Write-Output "ARM_VERIFY_PATH=$ArmVerifyModulePath"
+        Write-Output "ARM_VERIFY_PATH=$($published.Path)"
+        Write-Output "ARM_VERIFY_ARTIFACTS_ROOT=$ArmVerifyArtifactsRoot"
         Write-Output 'ARM_VERIFY=PASS'
     }
     finally {
