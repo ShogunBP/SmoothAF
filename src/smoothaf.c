@@ -34,6 +34,7 @@
 #include "smoothaf_measurement.h"
 #include "smoothaf_measure_task.h"
 #include "smoothaf_authorization.h"
+#include "smoothaf_start_af_presentation.h"
 
 #define SMOOTHAF_HC_LEGACY       0
 #define SMOOTHAF_HC_ADAPTIVE     1
@@ -183,7 +184,7 @@ static CONFIG_INT("smoothaf.logger_max_file_kb", smoothaf_logger_max_file_kb, 25
 static CONFIG_INT("smoothaf.logger_max_files", smoothaf_logger_max_files, SMOOTHAF_LOG_FIO_MAX_FILES);
 
 /* Deliberately volatile and default-off: authorization never arms an episode. */
-static int smoothaf_enabled;
+static volatile int smoothaf_enabled;
 static volatile int smoothaf_status = SMOOTHAF_STATUS_IDLE;
 static volatile int smoothaf_cancel;
 static volatile int smoothaf_task_running;
@@ -2181,51 +2182,60 @@ static int smoothaf_move_with_step(int direction, int step)
         return 0;
     }
     if (smoothaf_af_move_attempts != INT32_MAX) smoothaf_af_move_attempts++;
-    smoothaf_status = SMOOTHAF_STATUS_MOVING;
-    smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_MOVING;
     start = get_ms_clock();
     smoothaf_last_lens_called = 0;
-    /* Keep this decision immediately adjacent to the physical call.  No
-     * counters, events, or other mutable work may create a stale authorization
-     * window between the final STOP/context check and lens_focus(). */
+    /* The control semaphore is held only for the reservation-to-dispatch
+     * handoff. STOP/OFF never takes it, so revocation remains urgent while a
+     * synchronous lens_focus() is in flight. The reservation is the
+     * linearization point: revocation before it prevents dispatch; revocation
+     * after it records an accepted in-flight command that may finish. */
     {
-        int final_reason = smoothaf_lens_call_block_reason();
-        if (final_reason)
+        struct smoothaf_command_reservation reservation = {0};
+        int final_reason;
+        if (!smoothaf_lock())
         {
-            smoothaf_last_block = final_reason;
-            smoothaf_af_publish_technical_block(final_reason);
-            smoothaf_af_episode_technical_block_reason = final_reason;
+            smoothaf_last_block = SMOOTHAF_BLOCK_SEMAPHORE;
+            smoothaf_af_publish_technical_block(smoothaf_last_block);
+            smoothaf_af_episode_technical_block_reason = smoothaf_last_block;
+            smoothaf_last_error = 1;
+            smoothaf_af_last_result_valid = 0;
+            return 0;
+        }
+        final_reason = smoothaf_lens_call_block_reason();
+        if (final_reason ||
+            !smoothaf_authorization_reserve_command(&smoothaf_authorization,
+                                                    &reservation))
+        {
+            reason = final_reason ? final_reason : SMOOTHAF_BLOCK_CANCELLED;
+            smoothaf_unlock();
+            smoothaf_last_block = reason;
+            smoothaf_af_publish_technical_block(reason);
+            smoothaf_af_episode_technical_block_reason = reason;
             smoothaf_last_error = 1;
             smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_FAILED;
             smoothaf_af_last_result_valid = 0;
-            smoothaf_log_event_extended(SMOOTHAF_LOG_ABORT,
-                                        smoothaf_last_block, direction,
+            smoothaf_log_event_extended(SMOOTHAF_LOG_ABORT, reason, direction,
                                         step, 0, 0);
             return 0;
         }
+        smoothaf_status = SMOOTHAF_STATUS_MOVING;
+        smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_MOVING;
+        smoothaf_last_lens_called = 1;
+        smoothaf_vlog_af.last_lens_start_ms = (uint32_t)get_ms_clock();
+        if (smoothaf_vlog_af.lens_attempts != UINT32_MAX)
+            smoothaf_vlog_af.lens_attempts++;
+        if (!smoothaf_test_session && smoothaf_vlog_af.armed)
+            smoothaf_vlog_af_begin_deadline(&smoothaf_vlog_af,
+                                            smoothaf_vlog_af.last_lens_start_ms);
+        /* The authorization reservation, not smoothaf_sem, spans the physical
+         * call.  This leaves STOP and unrelated diagnostics responsive even if
+         * lens_focus() is slow or never returns; command_in_flight still blocks
+         * every later physical dispatch until this call completes. */
+        smoothaf_unlock();
+        result = lens_focus(direction, step, 1, 0);
+        smoothaf_authorization_release_command(&smoothaf_authorization,
+                                               &reservation);
     }
-    smoothaf_vlog_af.last_lens_start_ms = (uint32_t)get_ms_clock();
-    if (smoothaf_vlog_af.lens_attempts != UINT32_MAX)
-        smoothaf_vlog_af.lens_attempts++;
-    if (!smoothaf_test_session && smoothaf_vlog_af.armed)
-        smoothaf_vlog_af_begin_deadline(&smoothaf_vlog_af,
-                                        smoothaf_vlog_af.last_lens_start_ms);
-    /* Recheck after the timestamp/deadline setup as well: STOP can be
-     * raised asynchronously during the authorization preparation. */
-    reason = smoothaf_lens_call_block_reason();
-    if (reason)
-    {
-        smoothaf_last_block = reason;
-        smoothaf_af_publish_technical_block(reason);
-        smoothaf_af_episode_technical_block_reason = reason;
-        smoothaf_last_error = 1;
-        smoothaf_physical_movement_state = SMOOTHAF_MOVEMENT_FAILED;
-        smoothaf_af_last_result_valid = 0;
-        smoothaf_log_event_extended(SMOOTHAF_LOG_ABORT, reason, direction,
-                                    step, 0, 0);
-        return 0;
-    }
-    result = lens_focus(direction, step, 1, 0);
     smoothaf_log_event_extended(SMOOTHAF_LOG_MOVE, direction, step,
                                 smoothaf_last_score, 0, 0);
     if (!smoothaf_test_session)
@@ -4871,6 +4881,25 @@ static const char *smoothaf_vlog_af_session_state_name(void)
 static MENU_UPDATE_FUNC(smoothaf_vlog_af_mode_update)
 { MENU_SET_VALUE("%s", smoothaf_vlog_af_mode_name()); }
 
+static MENU_SELECT_FUNC(smoothaf_vlog_af_mode_select)
+{
+    int previous;
+    if (!priv) return;
+    previous = smoothaf_vlog_af_mode;
+    menu_numeric_toggle((int *)priv, delta, SMOOTHAF_VLOG_AF_OFF,
+                        SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS);
+    if (previous == smoothaf_vlog_af_mode) return;
+
+    /* A mode edge is an authorization boundary too.  In particular, an
+     * OFF->ON edge before the monitor's next pass must not resurrect the
+     * continuous consent captured by the old mode.  The worker still owns
+     * terminal cleanup for an armed episode; invalidation makes its next
+     * physical-command reservation fail immediately. */
+    smoothaf_authorization_invalidate(&smoothaf_authorization);
+    smoothaf_vlog_af.continuous_armed = 0;
+    smoothaf_last_block = SMOOTHAF_BLOCK_CANCELLED;
+}
+
 static const char *smoothaf_operation_mode_name(void)
 {
     return smoothaf_operation_mode == SMOOTHAF_OPERATION_EPISODE
@@ -4906,18 +4935,20 @@ static MENU_UPDATE_FUNC(smoothaf_episode_status_update)
 
 static MENU_UPDATE_FUNC(smoothaf_start_af_update)
 {
-    if (smoothaf_start_af_pending)
-        MENU_SET_VALUE("RESTART PENDING");
-    else if (smoothaf_vlog_af.armed || smoothaf_vlog_af.awaiting_result)
-        MENU_SET_VALUE("%s", smoothaf_movement_state_name());
-    else if (!smoothaf_monitor.enabled)
-        MENU_SET_VALUE("WAIT MONITOR");
-    else if (smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_OFF || !smoothaf_enabled)
-        MENU_SET_VALUE("INACTIVE");
-    else if (smoothaf_af_last_terminal_result == SMOOTHAF_VLOG_AF_RESULT_BLOCKED)
-        MENU_SET_VALUE("BLOCKED");
-    else
-        MENU_SET_VALUE("READY");
+    struct smoothaf_start_af_presentation_snapshot snapshot;
+    snapshot.enabled = smoothaf_enabled;
+    snapshot.af_mode = smoothaf_vlog_af_mode;
+    snapshot.monitor_enabled = smoothaf_monitor.enabled;
+    snapshot.pending = smoothaf_start_af_pending;
+    snapshot.armed = smoothaf_vlog_af.armed || smoothaf_vlog_af.continuous_armed;
+    snapshot.awaiting_result = smoothaf_vlog_af.awaiting_result;
+    snapshot.physical_state = smoothaf_physical_movement_state;
+    snapshot.episode_state = smoothaf_vlog_af.state;
+    snapshot.adaptive_enabled = smoothaf_vlog_af_adaptive_stages_active(&smoothaf_vlog_af);
+    snapshot.adaptive_lifecycle = smoothaf_vlog_af.adaptive_lifecycle;
+    snapshot.current_block = smoothaf_af_current_block_domain
+                           ? smoothaf_af_current_block : 0;
+    MENU_SET_VALUE("%s", smoothaf_start_af_presentation(&snapshot));
 }
 
 static MENU_UPDATE_FUNC(smoothaf_classic_status_update)
@@ -4946,6 +4977,15 @@ static MENU_SELECT_FUNC(smoothaf_start_af_select)
     if (smoothaf_is_task_running() && !smoothaf_monitor_task_requested)
     {
         smoothaf_last_block = SMOOTHAF_BLOCK_OWNERSHIP;
+        return;
+    }
+    if (smoothaf_monitor_task_requested)
+    {
+        /* The monitor owns terminal publication and restart consumption.  Even
+         * when its worker is between passes, do not start an episode from the
+         * menu callback. */
+        smoothaf_start_af_pending = 1;
+        smoothaf_last_block = SMOOTHAF_BLOCK_BUSY;
         return;
     }
     smoothaf_vlog_af_start_episode_now();
@@ -5206,6 +5246,16 @@ static int smoothaf_vlog_af_arm_block_reason(void)
 static void smoothaf_vlog_af_start_episode_now(void)
 {
     int reason;
+    /* The monitor task is the sole episode owner.  A direct menu edge is
+     * admitted only when no terminal publication or resource handoff is in
+     * progress; otherwise the caller queues one deterministic restart. */
+    if (smoothaf_af_episode_summary_pending ||
+        (smoothaf_af_episode_id && !smoothaf_af_episode_complete))
+    {
+        smoothaf_start_af_pending = 1;
+        smoothaf_last_block = SMOOTHAF_BLOCK_BUSY;
+        return;
+    }
     if ((smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE ||
          smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) &&
         !smoothaf_enabled)
@@ -5303,6 +5353,7 @@ static void smoothaf_vlog_af_start_episode_now(void)
         smoothaf_vlog_af_set_episode_limit(&smoothaf_vlog_af,
                                            smoothaf_vlog_episode_limit);
     }
+    smoothaf_start_af_pending = 0;
     smoothaf_authorization_prepare_explicit_episode(&smoothaf_authorization);
     smoothaf_authorization_begin_episode(&smoothaf_authorization);
     smoothaf_episode_begin(SMOOTHAF_EPISODE_EVENT_ARM);
@@ -6136,6 +6187,7 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "AF Mode", .priv = (void *)&smoothaf_vlog_af_mode,
           .min = SMOOTHAF_VLOG_AF_OFF, .max = SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS,
           .choices = CHOICES("OFF", "DRY RUN", "ACTIVE", "ACTIVE CONTINUOUS"),
+          .select = smoothaf_vlog_af_mode_select,
           .update = smoothaf_vlog_af_mode_update,
           .help = "Execution permission; independent from Operation Mode." },
         { .name = "Operation Status", .update = smoothaf_operation_status_update },

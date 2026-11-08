@@ -378,6 +378,11 @@ static void test_vlog_af_lifecycle(void)
           "active episode is not cancelled while the mode stays ACTIVE");
     CHECK(smoothaf_vlog_af_should_cancel(&af, SMOOTHAF_VLOG_AF_OFF),
           "switching the mode to OFF cancels an armed episode");
+    smoothaf_vlog_af_stop(&af);
+    af.mode = SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS;
+    af.continuous_armed = 1;
+    CHECK(smoothaf_vlog_af_should_cancel(&af, SMOOTHAF_VLOG_AF_OFF),
+          "switching continuous consent to OFF cancels the session");
     CHECK(!smoothaf_vlog_af_uses_dry_run(&af, SMOOTHAF_VLOG_AF_ACTIVE),
           "ACTIVE episode may use physical commands while the mode is ACTIVE");
     CHECK(smoothaf_vlog_af_uses_dry_run(&af, SMOOTHAF_VLOG_AF_DRY_RUN),

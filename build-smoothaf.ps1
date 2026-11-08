@@ -22,7 +22,6 @@ $OutputRoot = Join-Path $ProjectRoot 'artifacts'
 $ModulePath = Join-Path $OutputRoot 'versions\v0.8\smoothaf.mo'
 $ArmVerifyRoot = Join-Path $OutputRoot 'arm-verify'
 $ArmVerifyModulePath = Join-Path $ArmVerifyRoot 'smoothaf.mo'
-$ExperimentalRoot = Join-Path $OutputRoot 'experimental'
 $ShortCommit = (& git -c core.autocrlf=true -C $ProjectRoot rev-parse --short=12 HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($ShortCommit)) { throw 'Unable to determine source commit for Build ID.' }
 $Dirty = (& git -c core.autocrlf=true -C $ProjectRoot status --porcelain)
@@ -103,7 +102,7 @@ Run-Docker @('build', '-t', $Image, '-f', $Dockerfile, $ProjectRoot)
 
 if ($TestOnly) {
     $mount = "type=bind,source=$ProjectRoot,target=/src"
-    Run-Docker @('run', '--rm', '--mount', $mount, '--workdir', '/tmp', $Image, 'sh', '-c', 'gcc -std=c99 -Wall -Wextra -Werror -O2 -o /tmp/test_smoothaf_authorization /src/tests/test_smoothaf_authorization.c && /tmp/test_smoothaf_authorization && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_runtime /src/tests/test_smoothaf_runtime.c && /tmp/test_smoothaf_runtime && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_d1 /src/tests/test_smoothaf_d1.c && /tmp/test_smoothaf_d1 && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_production_seams /src/tests/test_smoothaf_production_seams.c && /tmp/test_smoothaf_production_seams && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_core /src/tests/test_smoothaf_core.c && /tmp/test_smoothaf_core && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_algorithm /src/tests/test_smoothaf_algorithm.c && /tmp/test_smoothaf_algorithm && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_monitor /src/tests/test_smoothaf_monitor.c && /tmp/test_smoothaf_monitor && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_episode /src/tests/test_smoothaf_episode.c && /tmp/test_smoothaf_episode && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_diagnostics /src/tests/test_smoothaf_diagnostics.c && /tmp/test_smoothaf_diagnostics && gcc -std=c99 -Wall -Wextra -Werror -O2 -I/src/src -o /tmp/test_smoothaf_observability /src/tests/test_smoothaf_observability.c /src/src/smoothaf_observability.c && /tmp/test_smoothaf_observability && gcc -std=c99 -Wall -Wextra -Werror -O2 -I/src/src -o /tmp/test_smoothaf_observability_wire /src/tests/test_smoothaf_observability_wire.c /src/src/smoothaf_observability.c && python3 -B /src/tests/check_smoothaf_observability_wire.py /tmp/test_smoothaf_observability_wire && gcc -std=c99 -Wall -Wextra -Werror -O2 -I/src/src -o /tmp/test_smoothaf_observability_identity /src/tests/test_smoothaf_observability_identity.c /src/src/smoothaf_observability.c && /tmp/test_smoothaf_observability_identity && gcc -std=c99 -Wall -Wextra -O2 -pthread -DSMOOTHAF_HOST_TEST -I/src/src -o /tmp/test_smoothaf_logger /src/tests/test_smoothaf_logger.c /src/src/smoothaf_logger.c /src/src/smoothaf_logger_fio.c && /tmp/test_smoothaf_logger && gcc -std=c99 -Wall -Wextra -Werror -O2 -DSMOOTHAF_HOST_TEST -I/src/src -o /tmp/test_smoothaf_logger_tsv /src/tests/test_smoothaf_logger_tsv.c /src/src/smoothaf_logger.c /src/src/smoothaf_logger_fio.c && /tmp/test_smoothaf_logger_tsv > /tmp/smoothaf_c_tsv.log && python3 -B /src/tests/check_smoothaf_logger_tsv.py /tmp/smoothaf_c_tsv.log && gcc -std=c99 -Wall -Wextra -O2 -I/src/src -o /tmp/test_smoothaf_fio_layout /src/tests/test_smoothaf_fio_layout.c && /tmp/test_smoothaf_fio_layout && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/benchmark_smoothaf /src/tests/benchmark_smoothaf.c && /tmp/benchmark_smoothaf && python3 -B /src/tests/test_smoothaf_menu_regression.py && python3 -B /src/tests/test_smoothaf_loader_contract.py && python3 -B /src/tests/test_smoothaf_log_fixtures.py && python3 -B /src/tests/test_smoothaf_b1.py && python3 -B /src/tests/test_smoothaf_b2a.py --out /src/tests/fixtures/SMTH001.b2a.out && python3 -B /src/tests/test_smoothaf_d1.py')
+    Run-Docker @('run', '--rm', '--mount', $mount, '--workdir', '/tmp', $Image, 'sh', '-c', 'gcc -std=c99 -Wall -Wextra -Werror -O2 -o /tmp/test_smoothaf_authorization /src/tests/test_smoothaf_authorization.c && /tmp/test_smoothaf_authorization && gcc -std=c99 -Wall -Wextra -Werror -O2 -o /tmp/test_smoothaf_start_af_presentation /src/tests/test_smoothaf_start_af_presentation.c && /tmp/test_smoothaf_start_af_presentation && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_runtime /src/tests/test_smoothaf_runtime.c && /tmp/test_smoothaf_runtime && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_d1 /src/tests/test_smoothaf_d1.c && /tmp/test_smoothaf_d1 && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_production_seams /src/tests/test_smoothaf_production_seams.c && /tmp/test_smoothaf_production_seams && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_core /src/tests/test_smoothaf_core.c && /tmp/test_smoothaf_core && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_algorithm /src/tests/test_smoothaf_algorithm.c && /tmp/test_smoothaf_algorithm && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_monitor /src/tests/test_smoothaf_monitor.c && /tmp/test_smoothaf_monitor && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_episode /src/tests/test_smoothaf_episode.c && /tmp/test_smoothaf_episode && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/test_smoothaf_diagnostics /src/tests/test_smoothaf_diagnostics.c && /tmp/test_smoothaf_diagnostics && gcc -std=c99 -Wall -Wextra -Werror -O2 -I/src/src -o /tmp/test_smoothaf_observability /src/tests/test_smoothaf_observability.c /src/src/smoothaf_observability.c && /tmp/test_smoothaf_observability && gcc -std=c99 -Wall -Wextra -Werror -O2 -I/src/src -o /tmp/test_smoothaf_observability_wire /src/tests/test_smoothaf_observability_wire.c /src/src/smoothaf_observability.c && python3 -B /src/tests/check_smoothaf_observability_wire.py /tmp/test_smoothaf_observability_wire && gcc -std=c99 -Wall -Wextra -Werror -O2 -I/src/src -o /tmp/test_smoothaf_observability_identity /src/tests/test_smoothaf_observability_identity.c /src/src/smoothaf_observability.c && /tmp/test_smoothaf_observability_identity && gcc -std=c99 -Wall -Wextra -O2 -pthread -DSMOOTHAF_HOST_TEST -I/src/src -o /tmp/test_smoothaf_logger /src/tests/test_smoothaf_logger.c /src/src/smoothaf_logger.c /src/src/smoothaf_logger_fio.c && /tmp/test_smoothaf_logger && gcc -std=c99 -Wall -Wextra -Werror -O2 -DSMOOTHAF_HOST_TEST -I/src/src -o /tmp/test_smoothaf_logger_tsv /src/tests/test_smoothaf_logger_tsv.c /src/src/smoothaf_logger.c /src/src/smoothaf_logger_fio.c && /tmp/test_smoothaf_logger_tsv > /tmp/smoothaf_c_tsv.log && python3 -B /src/tests/check_smoothaf_logger_tsv.py /tmp/smoothaf_c_tsv.log && gcc -std=c99 -Wall -Wextra -O2 -I/src/src -o /tmp/test_smoothaf_fio_layout /src/tests/test_smoothaf_fio_layout.c && /tmp/test_smoothaf_fio_layout && gcc -std=c99 -Wall -Wextra -O2 -o /tmp/benchmark_smoothaf /src/tests/benchmark_smoothaf.c && /tmp/benchmark_smoothaf && python3 -B /src/tests/test_smoothaf_menu_regression.py && python3 -B /src/tests/test_smoothaf_loader_contract.py && python3 -B /src/tests/test_smoothaf_log_fixtures.py && python3 -B /src/tests/test_smoothaf_b1.py && python3 -B /src/tests/test_smoothaf_b2a.py --out /src/tests/fixtures/SMTH001.b2a.out && python3 -B /src/tests/test_smoothaf_d1.py')
     exit 0
 }
 
@@ -126,6 +125,7 @@ if ($ArmVerify) {
             'smoothaf_observability.h', 'smoothaf_observability.c', 'smoothaf_logger_fio.h',
             'smoothaf_logger_fio.c', 'smoothaf_menu_toggle.h', 'smoothaf_task_lifecycle.h',
             'smoothaf_d1.h', 'smoothaf_stage.h', 'smoothaf_measurement.h', 'smoothaf_measure_task.h',
+            'smoothaf_start_af_presentation.h',
             'smoothaf_diagnostics.h', 'smoothaf_monitor.h', 'smoothaf_episode.h', 'smoothaf_authorization.h'
         )
         foreach ($sourceFile in $sourceFiles) {
@@ -148,22 +148,19 @@ if ($ArmVerify) {
         Run-Docker @('run', '--rm', '--mount', $mount, '--workdir', '/src/legacy/modules/smoothaf', $Image, 'sh', '-c', 'make clean all PYTHON=python3 V=1 CFLAG_USER=-DSMOOTHAF_OBSERVABILITY_ENABLED=1')
         $built = Join-Path $integration 'smoothaf.mo'
         if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw 'ARM verification completed without producing smoothaf.mo.' }
-        New-Item -ItemType Directory -Path $ExperimentalRoot -Force | Out-Null
-        $experimentalRoot = Join-Path $ExperimentalRoot ("b2-o15-" + $ShortCommit + "-obs-on-v1")
-        if (Test-Path -LiteralPath $experimentalRoot) {
-            throw "Refusing to overwrite existing experimental artifact: $experimentalRoot"
+        New-Item -ItemType Directory -Path $ArmVerifyRoot -Force | Out-Null
+        if (Test-Path -LiteralPath $ArmVerifyModulePath) {
+            throw "Refusing to overwrite existing ARM verification artifact: $ArmVerifyModulePath"
         }
-        New-Item -ItemType Directory -Path $experimentalRoot -Force | Out-Null
-        $experimentalModulePath = Join-Path $experimentalRoot 'smoothaf.mo'
-        Copy-Item -LiteralPath $built -Destination $experimentalModulePath
-        $bytes = [IO.File]::ReadAllBytes($experimentalModulePath)
+        Copy-Item -LiteralPath $built -Destination $ArmVerifyModulePath
+        $bytes = [IO.File]::ReadAllBytes($ArmVerifyModulePath)
         $sha = ([BitConverter]::ToString(([Security.Cryptography.SHA256]::Create().ComputeHash($bytes))).Replace('-', '').ToLowerInvariant())
-        Write-ArtifactMetadata -ArtifactPath $experimentalModulePath -BuildId $buildId -Commit $ShortCommit -Target 'Canon 600D / 600D.102' -Obs 'ON' -Size $bytes.Length -Sha256 $sha -Status 'ARM experimental build; physical execution not established; not a public release'
+        Write-ArtifactMetadata -ArtifactPath $ArmVerifyModulePath -BuildId $buildId -Commit $ShortCommit -Target 'Canon 600D / 600D.102' -Obs 'ON' -Size $bytes.Length -Sha256 $sha -Status 'ARM verification build; physical execution not established; not a public release'
         Invoke-ArtifactsValidation
         Write-Output "ARM_VERIFY_SIZE=$($bytes.Length)"
         Write-Output "ARM_VERIFY_SHA256=$sha"
         Write-Output "ARM_VERIFY_BUILD_ID=$buildId"
-        Write-Output "ARM_EXPERIMENTAL_PATH=$experimentalModulePath"
+        Write-Output "ARM_VERIFY_PATH=$ArmVerifyModulePath"
         Write-Output 'ARM_VERIFY=PASS'
     }
     finally {
@@ -212,6 +209,7 @@ try {
     $commit = $ShortCommit
     $buildId = "${commit}${BuildSuffix}-600D.102"
     Set-Content -LiteralPath (Join-Path $integration 'smoothaf_build_id.h') -Value @("#ifndef SMOOTHAF_BUILD_ID_H", "#define SMOOTHAF_BUILD_ID_H", "#define SMOOTHAF_BUILD_ID `"$buildId`"", "#define SMOOTHAF_BUILD_CONFIG `"600D.102`"", "static inline const char *smoothaf_build_id_value(void)", "{", "    return SMOOTHAF_BUILD_ID;", "}", "#endif") -Encoding ascii
+    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_start_af_presentation.h') $integration -Force
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_diagnostics.h') $integration -Force
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_monitor.h') $integration -Force
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_episode.h') $integration -Force
