@@ -28,8 +28,21 @@ int main(void)
     overlay.last_terminal_reason = 11;
     overlay.last_terminal_reason_domain = 1;
     overlay.valid = 1;
-    CHECK(overlay.valid && overlay.commands_used <= overlay.command_budget,
+    overlay.sequence = 2;
+    overlay.selected_controller = 0;
+    overlay.effective_controller = 0;
+    overlay.operation_mode = 0;
+    overlay.step_valid = 1;
+    CHECK(overlay.valid && overlay.commands_used <= overlay.command_budget &&
+          overlay.selected_controller == overlay.effective_controller,
           "overlay snapshot is compact and read-only");
+    {
+        volatile struct smoothaf_af_overlay_snapshot published = overlay;
+        struct smoothaf_af_overlay_snapshot copied;
+        CHECK(smoothaf_af_overlay_snapshot_copy(&published, &copied) &&
+              copied.sequence == 2 && copied.valid,
+              "coherent overlay snapshot copy");
+    }
     smoothaf_log_init(&log);
     smoothaf_episode_log_init(&episodes);
     CHECK(sizeof(struct smoothaf_episode_event) <= 56 &&

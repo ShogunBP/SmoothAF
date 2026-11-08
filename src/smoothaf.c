@@ -15,6 +15,10 @@
 #include <focus.h>
 #include <vram.h>
 #include <propvalues.h>
+#include <bmp.h>
+#include <zebra.h>
+#include <gui-common.h>
+#include <tasks.h>
 
 #include "smoothaf_core.h"
 #include "smoothaf_monitor.h"
@@ -35,6 +39,7 @@
 #include "smoothaf_measure_task.h"
 #include "smoothaf_authorization.h"
 #include "smoothaf_start_af_presentation.h"
+#include "smoothaf_overlay.h"
 
 #define SMOOTHAF_HC_LEGACY       0
 #define SMOOTHAF_HC_ADAPTIVE     1
@@ -182,6 +187,9 @@ static CONFIG_INT("smoothaf.logger_enabled", smoothaf_logger_enabled, 0);
 static CONFIG_INT("smoothaf.logger_fio_enabled", smoothaf_logger_fio_enabled, 0);
 static CONFIG_INT("smoothaf.logger_max_file_kb", smoothaf_logger_max_file_kb, 256);
 static CONFIG_INT("smoothaf.logger_max_files", smoothaf_logger_max_files, SMOOTHAF_LOG_FIO_MAX_FILES);
+/* Presentation preference only.  It never arms, cancels, authorizes, or
+ * changes an episode; unsafe display conditions still suppress drawing. */
+static CONFIG_INT("smoothaf.overlay_enabled", smoothaf_overlay_enabled, 0);
 
 /* Deliberately volatile and default-off: authorization never arms an episode. */
 static volatile int smoothaf_enabled;
@@ -267,7 +275,13 @@ static volatile int smoothaf_af_last_terminal_result = SMOOTHAF_VLOG_AF_RESULT_N
 static volatile int smoothaf_af_last_terminal_reason = SMOOTHAF_VLOG_AF_RESULT_NONE;
 static volatile int smoothaf_af_last_terminal_reason_is_block;
 static volatile int smoothaf_af_last_terminal_reason_domain;
-static struct smoothaf_af_overlay_snapshot smoothaf_af_overlay_snapshot;
+static volatile struct smoothaf_af_overlay_snapshot smoothaf_af_overlay_snapshot;
+static volatile int smoothaf_overlay_visible;
+static volatile int smoothaf_overlay_deinitializing;
+static uint32_t smoothaf_overlay_last_draw_ms;
+static uint32_t smoothaf_overlay_last_sequence;
+static int smoothaf_overlay_last_safe;
+static int smoothaf_overlay_last_preference;
 static volatile int smoothaf_af_episode_cancel_reason;
 static volatile int smoothaf_af_episode_lens_return;
 static volatile int smoothaf_af_episode_summary_pending;
@@ -471,21 +485,52 @@ static struct semaphore *smoothaf_sem;
 static int smoothaf_search_direction = -1;
 
 static void smoothaf_persist_log_adaptive_state(uint32_t now, uint8_t reason);
+static void smoothaf_overlay_poll(void);
 
 static void smoothaf_af_overlay_publish(int current_block)
 {
-    struct smoothaf_af_overlay_snapshot *snapshot = &smoothaf_af_overlay_snapshot;
+    volatile struct smoothaf_af_overlay_snapshot *snapshot = &smoothaf_af_overlay_snapshot;
+    int selected = smoothaf_controller_selection;
+    int effective = smoothaf_adaptive_stages_active
+                  ? SMOOTHAF_CONTROLLER_ADAPTIVE
+                  : (smoothaf_vlog_algorithm_active == SMOOTHAF_ALGORITHM_CURRENT_VLOG
+                     ? SMOOTHAF_CONTROLLER_CLASSIC_VLOG
+                     : (smoothaf_vlog_algorithm_active == SMOOTHAF_ALGORITHM_LEGACY_HC
+                        ? SMOOTHAF_CONTROLLER_LEGACY_HC
+                        : (smoothaf_vlog_algorithm_active == SMOOTHAF_ALGORITHM_ADAPTIVE_HC
+                           ? SMOOTHAF_CONTROLLER_ADAPTIVE_HC
+                           : SMOOTHAF_CONTROLLER_NORMAL_AF)));
+    uint32_t sequence = snapshot->sequence;
+    snapshot->sequence = sequence + 1u;
     snapshot->enabled = smoothaf_enabled ? 1 : 0;
     snapshot->controller = smoothaf_vlog_af.algorithm;
+    snapshot->selected_controller = selected;
+    snapshot->effective_controller = effective;
+    snapshot->controller_pending = smoothaf_vlog_algorithm_pending_flag ||
+                                   smoothaf_adaptive_stages_pending_flag;
     snapshot->af_mode = smoothaf_vlog_af.mode;
+    snapshot->operation_mode = smoothaf_operation_mode_normalize(smoothaf_operation_mode);
     snapshot->monitoring = smoothaf_monitor.enabled ? 1 : 0;
+    snapshot->start_pending = smoothaf_start_af_pending;
+    snapshot->armed = smoothaf_vlog_af.armed || smoothaf_vlog_af.continuous_armed;
+    snapshot->awaiting_result = smoothaf_vlog_af.awaiting_result;
+    snapshot->physical_state = smoothaf_physical_movement_state;
+    snapshot->adaptive_enabled = smoothaf_vlog_af.adaptive_enabled;
+    snapshot->adaptive_lifecycle = smoothaf_vlog_af.adaptive_lifecycle;
     snapshot->episode_state = smoothaf_vlog_af.state;
     snapshot->adaptive_stage = smoothaf_vlog_af.adaptive_stage;
     snapshot->last_step = smoothaf_vlog_af.command_step;
+    snapshot->step_valid = smoothaf_vlog_af.command_started ||
+                           smoothaf_vlog_af.awaiting_result;
     snapshot->commands_used = smoothaf_af_commands_episode;
     snapshot->command_budget = (int16_t)(smoothaf_af_terminal_command_budget_valid
-        ? smoothaf_af_terminal_command_budget
-        : smoothaf_vlog_af_episode_command_limit(&smoothaf_vlog_af));
+        ? (int)smoothaf_af_terminal_command_budget
+        : (int)smoothaf_vlog_af_episode_command_limit(&smoothaf_vlog_af));
+    snapshot->algorithm_commands = smoothaf_vlog_af_algorithm_commands_used(&smoothaf_vlog_af);
+    snapshot->algorithm_budget = (int16_t)smoothaf_vlog_af_algorithm_command_limit(&smoothaf_vlog_af);
+    snapshot->auto_probe_commands = smoothaf_vlog_af.auto_probe_commands;
+    snapshot->recovery_commands = smoothaf_vlog_af.recovery_reserved_commands
+                                ? smoothaf_vlog_af.recovery.commands : 0;
     snapshot->terminal_result = smoothaf_af_last_terminal_result;
     snapshot->current_block = current_block;
     snapshot->current_block_is_command = smoothaf_af_current_block_domain &&
@@ -496,6 +541,7 @@ static void smoothaf_af_overlay_publish(int current_block)
     snapshot->last_terminal_reason_domain = smoothaf_af_last_terminal_reason_domain;
     snapshot->episode_id = smoothaf_af_episode_id;
     snapshot->valid = 1;
+    snapshot->sequence = sequence + 2u;
 }
 
 static void smoothaf_af_publish_current_block(int reason)
@@ -1729,6 +1775,7 @@ static unsigned int smoothaf_movie_recording_cbr(unsigned int ctx)
 {
     int recording_class;
     (void)ctx;
+    smoothaf_overlay_poll();
     recording_class = smoothaf_movie_recording_class(RECORDING_H264,
                                                      RECORDING_CUSTOM,
                                                      RECORDING_RAW);
@@ -4906,10 +4953,163 @@ static const char *smoothaf_operation_mode_name(void)
          ? "EPISODE" : "AUTO";
 }
 
-static MENU_UPDATE_FUNC(smoothaf_overlay_reserved_update)
+static const char *smoothaf_overlay_state_name(
+    const struct smoothaf_af_overlay_snapshot *snapshot)
 {
-    MENU_SET_VALUE("RESERVED / OFF");
-    MENU_SET_HELP("Future configuration reservation only; no drawing, VRAM use, or hooks are active.");
+    struct smoothaf_start_af_presentation_snapshot presentation;
+    if (!snapshot || !snapshot->valid) return "INACTIVE";
+    presentation.enabled = snapshot->enabled;
+    presentation.af_mode = snapshot->af_mode;
+    presentation.monitor_enabled = snapshot->monitoring;
+    presentation.pending = snapshot->start_pending;
+    presentation.armed = snapshot->armed;
+    presentation.awaiting_result = snapshot->awaiting_result;
+    presentation.physical_state = snapshot->physical_state;
+    presentation.episode_state = snapshot->episode_state;
+    presentation.adaptive_enabled = snapshot->adaptive_enabled;
+    presentation.adaptive_lifecycle = snapshot->adaptive_lifecycle;
+    presentation.current_block = snapshot->current_block_is_command
+                               ? snapshot->current_block : 0;
+    return smoothaf_start_af_presentation(&presentation);
+}
+
+static const char *smoothaf_overlay_block_name(
+    const struct smoothaf_af_overlay_snapshot *snapshot)
+{
+    if (!snapshot || !snapshot->current_block) return "NONE";
+    return snapshot->current_block_domain
+         ? smoothaf_vlog_af_block_name(snapshot->current_block)
+         : smoothaf_block_name(snapshot->current_block);
+}
+
+static const char *smoothaf_overlay_last_name(
+    const struct smoothaf_af_overlay_snapshot *snapshot)
+{
+    if (!snapshot || !snapshot->last_terminal_reason) return "NONE";
+    return snapshot->last_terminal_reason_domain
+         ? smoothaf_vlog_af_result_name(snapshot->last_terminal_reason)
+         : smoothaf_block_name(snapshot->last_terminal_reason);
+}
+
+static void smoothaf_overlay_request_repaint(void)
+{
+    /* Legacy has no region-owned restore API.  The supported Canon/ML redraw
+     * path is the only cleanup operation used here; it repaints other UI too. */
+    if (smoothaf_overlay_visible)
+    {
+        smoothaf_overlay_visible = 0;
+        redraw();
+    }
+}
+
+static void smoothaf_overlay_draw(void)
+{
+    struct smoothaf_af_overlay_snapshot snapshot;
+    const char *selected;
+    const char *effective;
+    const char *mode;
+    const char *state;
+    const char *step;
+    const char *block;
+    const char *last;
+    uint8_t *vram;
+    if (!smoothaf_af_overlay_snapshot_copy(&smoothaf_af_overlay_snapshot, &snapshot))
+        return;
+    selected = smoothaf_controller_name_for(snapshot.selected_controller);
+    effective = smoothaf_controller_name_for(snapshot.effective_controller);
+    mode = snapshot.operation_mode == SMOOTHAF_OPERATION_EPISODE ? "EPISODE" : "AUTO";
+    state = smoothaf_overlay_state_name(&snapshot);
+    step = snapshot.step_valid ? "STEP" : "STEP--";
+    block = smoothaf_overlay_block_name(&snapshot);
+    last = smoothaf_overlay_last_name(&snapshot);
+    vram = bmp_vram();
+    if (!vram) return;
+
+    BMP_LOCK(
+        bmp_fill(COLOR_TRANSPARENT_BLACK, SMOOTHAF_OVERLAY_X, SMOOTHAF_OVERLAY_Y,
+                 SMOOTHAF_OVERLAY_WIDTH, SMOOTHAF_OVERLAY_HEIGHT);
+        bmp_draw_rect(COLOR_WHITE, SMOOTHAF_OVERLAY_X, SMOOTHAF_OVERLAY_Y,
+                      SMOOTHAF_OVERLAY_WIDTH, SMOOTHAF_OVERLAY_HEIGHT);
+        bmp_printf(FONT_SMALL, SMOOTHAF_OVERLAY_X + 5, SMOOTHAF_OVERLAY_Y + 4,
+                   "SmoothAF %s", snapshot.enabled ? "ON" : "OFF");
+        bmp_printf(FONT_SMALL, SMOOTHAF_OVERLAY_X + 5, SMOOTHAF_OVERLAY_Y + 16,
+                   "%.10s/%.10s%s %s", selected, effective,
+                   snapshot.controller_pending ? " P" : "", mode);
+        bmp_printf(FONT_SMALL, SMOOTHAF_OVERLAY_X + 5, SMOOTHAF_OVERLAY_Y + 28,
+                   "AF %.12s", state);
+        if (snapshot.step_valid)
+            bmp_printf(FONT_SMALL, SMOOTHAF_OVERLAY_X + 5, SMOOTHAF_OVERLAY_Y + 40,
+                       "%s %d  A%d/%d", step, (int)snapshot.last_step,
+                       (int)snapshot.algorithm_commands, (int)snapshot.algorithm_budget);
+        else
+            bmp_printf(FONT_SMALL, SMOOTHAF_OVERLAY_X + 5, SMOOTHAF_OVERLAY_Y + 40,
+                       "%s  A%d/%d", step, (int)snapshot.algorithm_commands,
+                       (int)snapshot.algorithm_budget);
+        bmp_printf(FONT_SMALL, SMOOTHAF_OVERLAY_X + 5, SMOOTHAF_OVERLAY_Y + 52,
+                   "P%d R%d CMD%d/%d", (int)snapshot.auto_probe_commands,
+                   (int)snapshot.recovery_commands, (int)snapshot.commands_used,
+                   (int)snapshot.command_budget);
+        bmp_printf(FONT_SMALL, SMOOTHAF_OVERLAY_X + 5, SMOOTHAF_OVERLAY_Y + 64,
+                   "B:%.15s L:%.12s", block, last);
+    )
+    smoothaf_overlay_visible = 1;
+    smoothaf_overlay_last_sequence = snapshot.sequence;
+}
+
+static void smoothaf_overlay_poll(void)
+{
+    struct smoothaf_overlay_gate gate;
+    uint8_t *vram;
+    uint32_t now;
+    int safe;
+    if (smoothaf_overlay_deinitializing) return;
+    gate.preference_enabled = smoothaf_overlay_enabled ? 1 : 0;
+    gate.liveview = lv ? 1 : 0;
+    gate.liveview_paused = lv_paused ? 1 : 0;
+    gate.display_idle = liveview_display_idle();
+    gate.global_draw = get_global_draw();
+    gate.menu_shown = gui_menu_shown() || menu_active_and_not_hidden();
+    vram = bmp_vram();
+    gate.buffer_valid = vram != 0;
+    gate.shutdown = ml_shutdown_requested ? 1 : 0;
+    gate.deinitializing = smoothaf_overlay_deinitializing;
+    safe = smoothaf_overlay_gate_safe(&gate);
+    if (!safe)
+    {
+        smoothaf_overlay_request_repaint();
+        smoothaf_overlay_last_safe = 0;
+        return;
+    }
+    now = (uint32_t)get_ms_clock();
+    if (smoothaf_overlay_last_safe && !smoothaf_overlay_update_due(
+            now, smoothaf_overlay_last_draw_ms,
+            smoothaf_overlay_last_preference != smoothaf_overlay_enabled ||
+            smoothaf_overlay_last_sequence != smoothaf_af_overlay_snapshot.sequence))
+        return;
+    smoothaf_overlay_last_draw_ms = now;
+    smoothaf_overlay_last_safe = 1;
+    smoothaf_overlay_last_preference = smoothaf_overlay_enabled;
+    smoothaf_overlay_draw();
+}
+
+static MENU_UPDATE_FUNC(smoothaf_overlay_enable_update)
+{
+    MENU_SET_VALUE("%s", smoothaf_overlay_enabled ? "ON" : "OFF");
+}
+
+static MENU_SELECT_FUNC(smoothaf_overlay_enable_select)
+{
+    if (!priv) return;
+    menu_numeric_toggle((int *)priv, delta, 0, 1);
+    if (!smoothaf_overlay_enabled) smoothaf_overlay_request_repaint();
+    smoothaf_overlay_last_safe = 0;
+}
+
+static MENU_UPDATE_FUNC(smoothaf_overlay_status_update)
+{
+    MENU_SET_VALUE("%s", smoothaf_overlay_visible ? "ACTIVE" : "INACTIVE");
+    MENU_SET_HELP("Preference=%s; visibility is suppressed by unsafe LiveView, menu, buffer or shutdown conditions.",
+                  smoothaf_overlay_enabled ? "ON" : "OFF");
 }
 
 static MENU_UPDATE_FUNC(smoothaf_operation_status_update)
@@ -6390,8 +6590,15 @@ static struct menu_entry smoothaf_menu[] =
     { .name = "Diagnostics", .select = menu_open_submenu,
       .children = (struct menu_entry[]){
         { .name = "Status", .update = smoothaf_status_update },
-        { .name = "LiveView Overlay", .update = smoothaf_overlay_reserved_update,
-          .help = "Reserved for a future overlay; this build does not draw or install overlay hooks." },
+        { .name = "LiveView Overlay", .select = menu_open_submenu,
+          .children = (struct menu_entry[]){
+            { .name = "Overlay Enable", .priv = &smoothaf_overlay_enabled,
+              .min = 0, .max = 1, .select = smoothaf_overlay_enable_select,
+              .update = smoothaf_overlay_enable_update,
+              .help = "Read-only LiveView panel preference; does not affect autofocus." },
+            { .name = "Overlay Status", .update = smoothaf_overlay_status_update },
+            MENU_EOL,
+          } },
         { .name = "STOP", .select = smoothaf_stop_select,
           .help = "Cancel future movement; a synchronous lens command may finish first." },
         { .name = "Build Info", .update = smoothaf_build_info_update },
@@ -6662,6 +6869,13 @@ static unsigned int smoothaf_init(void)
     smoothaf_movie_recording_init(&smoothaf_movie_recording);
     smoothaf_monitor_task_requested = 0;
     smoothaf_monitor_deinit = 0;
+    smoothaf_overlay_enabled = smoothaf_overlay_enabled ? 1 : 0;
+    smoothaf_overlay_visible = 0;
+    smoothaf_overlay_deinitializing = 0;
+    smoothaf_overlay_last_draw_ms = 0;
+    smoothaf_overlay_last_sequence = 0;
+    smoothaf_overlay_last_safe = 0;
+    smoothaf_overlay_last_preference = smoothaf_overlay_enabled;
     smoothaf_fio_shutdown_requested = 0;
     smoothaf_fio_task_created = 0;
     smoothaf_fio_task_running = 0;
@@ -6792,6 +7006,9 @@ static unsigned int smoothaf_init(void)
 static unsigned int smoothaf_deinit(void)
 {
     int i;
+    smoothaf_overlay_deinitializing = 1;
+    smoothaf_overlay_enabled = 0;
+    smoothaf_overlay_request_repaint();
     smoothaf_monitor_deinit = 1;
     smoothaf_task_stop_requested = 1;
     smoothaf_d1_gate_signal_stop_urgent(&smoothaf_d1_gate);
@@ -6893,4 +7110,5 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(smoothaf_logger_fio_enabled)
     MODULE_CONFIG(smoothaf_logger_max_file_kb)
     MODULE_CONFIG(smoothaf_logger_max_files)
+    MODULE_CONFIG(smoothaf_overlay_enabled)
 MODULE_CONFIGS_END()

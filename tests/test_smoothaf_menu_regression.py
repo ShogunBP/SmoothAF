@@ -45,6 +45,11 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_controller_for_state' in source
     assert 'smoothaf_adaptive_stages_pending_flag' in source
     assert source.count('CONFIG_INT(') == source.count('MODULE_CONFIG(')
+    assert 'static CONFIG_INT("smoothaf.overlay_enabled", smoothaf_overlay_enabled, 0);' in source
+    assert source.count('CONFIG_INT(') == 31
+    assert source.count('MODULE_CONFIG(') == 31
+    assert 'smoothaf_overlay_enabled = smoothaf_overlay_enabled ? 1 : 0;' in source
+    assert 'smoothaf_overlay_enabled = 0;' in source
 
     operation = menu.split('{ .name = "AF Operation"', 1)[1].split('    { .name = "Monitoring"', 1)[0]
     for name in ('"Mode"', '"AF Mode"', '"Operation Status"', '"Episode Status"'):
@@ -93,8 +98,18 @@ def test_menu_shape_and_lifecycle():
                  '"Runtime Diagnostics"'):
         assert name in diagnostics
     assert 'smoothaf_runtime_menu' in diagnostics
-    assert 'smoothaf_overlay_reserved_update' in source
-    assert 'get_yuv422_vram' not in diagnostics.split('"LiveView Overlay"', 1)[1].split('"STOP"', 1)[0]
+    overlay = diagnostics.split('"LiveView Overlay"', 1)[1].split('"STOP"', 1)[0]
+    assert '"Overlay Enable"' in overlay and '"Overlay Status"' in overlay
+    assert 'smoothaf_overlay_enable_select' in source
+    assert 'smoothaf_overlay_status_update' in source
+    assert 'get_yuv422_vram' not in overlay
+    assert 'smoothaf_enabled = 0' not in overlay
+    assert 'smoothaf_request_episode_stop' not in overlay
+    assert 'smoothaf_overlay_enabled' in overlay
+    assert 'redraw()' in source
+    assert 'BMP_LOCK' in source
+    assert 'liveview_display_idle' in source
+    assert 'menu_active_and_not_hidden' in source
 
     assert 'menu_add("SmoothAF Runtime", smoothaf_runtime_init_menu, COUNT(smoothaf_runtime_init_menu));' in source
     assert 'menu_add("SmoothAF", smoothaf_menu, COUNT(smoothaf_menu));' in source

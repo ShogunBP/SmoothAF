@@ -107,15 +107,33 @@ struct smoothaf_episode_event
  * overlay must never infer a reason from presentation text. */
 struct smoothaf_af_overlay_snapshot
 {
+    /* A small sequence counter makes the producer/consumer hand-off coherent
+     * without taking the authorization or movement semaphore. */
+    uint32_t sequence;
     int16_t enabled;
     int16_t controller;
+    int16_t selected_controller;
+    int16_t effective_controller;
+    int16_t controller_pending;
     int16_t af_mode;
+    int16_t operation_mode;
     int16_t monitoring;
+    int16_t start_pending;
+    int16_t armed;
+    int16_t awaiting_result;
+    int16_t physical_state;
+    int16_t adaptive_enabled;
+    int16_t adaptive_lifecycle;
     int16_t episode_state;
     int16_t adaptive_stage;
     int16_t last_step;
+    int16_t step_valid;
     int16_t commands_used;
     int16_t command_budget;
+    int16_t algorithm_commands;
+    int16_t algorithm_budget;
+    int16_t auto_probe_commands;
+    int16_t recovery_commands;
     int16_t terminal_result;
     int16_t current_block;
     int16_t current_block_is_command;
@@ -126,6 +144,25 @@ struct smoothaf_af_overlay_snapshot
     uint32_t episode_id;
     uint8_t valid;
 };
+
+static inline int smoothaf_af_overlay_snapshot_copy(
+    volatile const struct smoothaf_af_overlay_snapshot *source,
+    struct smoothaf_af_overlay_snapshot *destination)
+{
+    uint32_t before;
+    uint32_t after;
+    int attempt;
+    if (!source || !destination) return 0;
+    for (attempt = 0; attempt < 3; attempt++)
+    {
+        before = source->sequence;
+        if (before & 1u) continue;
+        *destination = *source;
+        after = source->sequence;
+        if (before == after && !(after & 1u)) return destination->valid ? 1 : 0;
+    }
+    return 0;
+}
 
 struct smoothaf_episode_summary
 {
