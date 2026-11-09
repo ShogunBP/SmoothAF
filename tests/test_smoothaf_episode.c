@@ -1039,6 +1039,42 @@ static void test_lighting_motion_and_dry_run_edges(void)
           "dry-run host policy never changes the logical lens position");
 }
 
+static void test_session_budget_is_episode_scoped(void)
+{
+    struct episode_sim sim;
+    int episode;
+
+    /* A deliberately improving move still terminates at the one-command
+     * episode budget.  The next episodes must use the same production seam,
+     * not a reset session, and remain independently authorized. */
+    sim_init(&sim, SMOOTHAF_ALGORITHM_LEGACY_HC, 10, 1, 1);
+    CHECK(sim_run_controller(&sim) == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT &&
+          sim.af.commands == 1 && sim.af.session_commands == 1,
+          "shared episode seam reports the first bounded search limit");
+
+    for (episode = 1; episode < 120; episode++)
+    {
+        uint32_t now = 100u + (uint32_t)episode * 5000u;
+        sim.now = now;
+        sim.position = 0;
+        sim.trace_count = 0;
+        sim.lens_calls = 0;
+        sim.cancelled = 0;
+        sim.fail_call = 0;
+        sim.lighting_changed = 0;
+        sim.subject_motion = 0;
+        smoothaf_vlog_af_new_episode(&sim.af, SMOOTHAF_VLOG_AF_ACTIVE,
+                                     1, sim_score(&sim));
+        sim.af.state = SMOOTHAF_VLOG_AF_PROBING;
+        CHECK(sim_run_controller(&sim) == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT &&
+              sim.af.commands == 1 && sim.trace_count == 1,
+              "each later episode gets one fresh bounded command");
+    }
+    CHECK(sim.af.session_commands == 120 &&
+          smoothaf_vlog_af_session_commands_used(&sim.af) == 1,
+          "session history remains telemetry while admission stays episode-scoped");
+}
+
 static void test_monitor_policy_edges(void)
 {
     struct smoothaf_vlog_af af;
@@ -1095,6 +1131,7 @@ int main(void)
     test_fixed_deadline_and_limits();
     test_recovery_with_physical_trace();
     test_lighting_motion_and_dry_run_edges();
+    test_session_budget_is_episode_scoped();
     test_monitor_policy_edges();
     if (failures) {
         printf("SmoothAF episode simulator failures: %d\n", failures);

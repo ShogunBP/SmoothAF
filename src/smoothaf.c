@@ -2678,13 +2678,18 @@ static void smoothaf_vlog_af_fail(int result, int block)
         else if (result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT ||
                  result == SMOOTHAF_VLOG_AF_RESULT_BLOCKED)
         {
-            uint8_t limit_type = result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT
-                               ? SMOOTHAF_PERSIST_LOG_LIMIT_EPISODE_CMDS
-                               : SMOOTHAF_PERSIST_LOG_LIMIT_SESSION_CMDS;
-            smoothaf_persist_log_limit(&smoothaf_persist_log, now,
-                               (uint16_t)smoothaf_af_episode_id,
-                               limit_type,
-                               (uint32_t)smoothaf_vlog_af.commands);
+            uint8_t limit_type = SMOOTHAF_PERSIST_LOG_LIMIT_NONE;
+            if (block == SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT)
+                limit_type = SMOOTHAF_PERSIST_LOG_LIMIT_EPISODE_CMDS;
+            else if (block == SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT)
+                limit_type = SMOOTHAF_PERSIST_LOG_LIMIT_SESSION_CMDS;
+            else if (result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT)
+                limit_type = SMOOTHAF_PERSIST_LOG_LIMIT_EPISODE_CMDS;
+            if (limit_type != SMOOTHAF_PERSIST_LOG_LIMIT_NONE)
+                smoothaf_persist_log_limit(&smoothaf_persist_log, now,
+                                   (uint16_t)smoothaf_af_episode_id,
+                                   limit_type,
+                                   (uint32_t)smoothaf_vlog_af.commands);
         }
     }
 }
@@ -5570,17 +5575,9 @@ static void smoothaf_vlog_af_start_episode_now(void)
         smoothaf_af_episode_reason = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
         return;
     }
-    if (smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE &&
-        smoothaf_vlog_af.session_commands >=
-            smoothaf_vlog_af_session_command_limit_for(
-                &smoothaf_vlog_af, smoothaf_vlog_direction_auto_selected()))
-    {
-        smoothaf_af_command_block = SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT;
-        smoothaf_af_publish_direct_block(smoothaf_af_command_block, 1);
-        smoothaf_af_episode_reason = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
-        smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_BLOCKED;
-        return;
-    }
+    /* SESSION_CMDS is episode-scoped admission state now.  The new-episode
+     * boundary snapshots the cumulative telemetry before any command; a prior
+     * terminal attempt must not reject this fresh authorization. */
     reason = smoothaf_vlog_af_arm_block_reason();
     if (reason)
     {

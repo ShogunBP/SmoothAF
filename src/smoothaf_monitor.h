@@ -464,7 +464,8 @@ struct smoothaf_vlog_af
     int best;
     uint32_t commands;
     uint32_t reversals;
-    uint32_t session_commands;
+    uint32_t session_commands; /* cumulative telemetry for this monitor session */
+    uint32_t session_commands_at_episode_start; /* admission origin for this episode */
     uint32_t generation;
     uint32_t settle_until_ms;
     uint32_t post_move_settle_ms;
@@ -483,7 +484,7 @@ struct smoothaf_vlog_af
     int awaiting_result;
     /* Bounded acquisition series per provisional-reference epoch.  The epoch
      * identifies the scene, the attempt counter bounds retries, and the
-     * session counter bounds a whole manual arm. */
+     * session counter remains telemetry for the current monitoring session. */
     int acquisition_epoch;
     int acquisition_attempts;
     int session_acquisitions;
@@ -810,6 +811,17 @@ static inline uint32_t smoothaf_vlog_af_session_command_limit(
 {
     return smoothaf_vlog_af_session_command_limit_for(af,
                                                        af->auto_probe_enabled);
+}
+
+/* session_commands is retained as lifetime telemetry.  Admission is scoped to
+ * the current episode so a completed attempt cannot consume authorization for
+ * every later attempt in the same monitoring session. */
+static inline uint32_t smoothaf_vlog_af_session_commands_used(
+    const struct smoothaf_vlog_af *af)
+{
+    if (af->session_commands < af->session_commands_at_episode_start)
+        return 0;
+    return af->session_commands - af->session_commands_at_episode_start;
 }
 
 static inline uint32_t smoothaf_vlog_af_algorithm_command_limit(
@@ -1197,6 +1209,7 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->commands = 0;
     af->reversals = 0;
     af->session_commands = 0;
+    af->session_commands_at_episode_start = 0;
     af->generation = 0;
     af->settle_until_ms = 0;
     af->post_move_settle_ms = SMOOTHAF_VLOG_AF_SETTLE_MS;
@@ -1345,6 +1358,7 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->best = baseline;
     af->commands = 0;
     af->reversals = 0;
+    af->session_commands_at_episode_start = af->session_commands;
     af->settle_until_ms = 0;
     /* New episodes inherit the runtime timing selection. */
     af->post_move_settle_ms = af->post_move_settle_ms
@@ -1709,7 +1723,8 @@ static inline int smoothaf_vlog_af_command_block_reason_for(
         smoothaf_vlog_af_algorithm_commands_available(af) == 0)
         return SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT;
     if (!(af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed) &&
-        af->session_commands >= smoothaf_vlog_af_session_command_limit(af))
+        smoothaf_vlog_af_session_commands_used(af) >=
+            smoothaf_vlog_af_session_command_limit(af))
         return SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT;
     return SMOOTHAF_VLOG_AF_BLOCK_NONE;
 }
@@ -1738,9 +1753,9 @@ static inline uint32_t smoothaf_vlog_af_commands_available(
         return episode;
     {
         uint32_t session_limit = smoothaf_vlog_af_session_command_limit(af);
+        uint32_t used = smoothaf_vlog_af_session_commands_used(af);
         session = session_limit -
-                  (af->session_commands < session_limit
-                   ? af->session_commands : session_limit);
+                  (used < session_limit ? used : session_limit);
     }
     return episode < session ? episode : session;
 }

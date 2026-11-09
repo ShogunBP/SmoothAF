@@ -1776,6 +1776,73 @@ static void test_failure_policy_does_not_reset_on_valid_sample(void)
           "repeated real failure preserves SAFETY_PAUSED");
 }
 
+static void test_session_command_history_does_not_block_new_episodes(void)
+{
+    const int terminal_results[] = {
+        SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT,
+        SMOOTHAF_VLOG_AF_RESULT_WORSE,
+        SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN,
+        SMOOTHAF_VLOG_AF_RESULT_TIMEOUT
+    };
+    struct smoothaf_vlog_af af;
+    size_t i;
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_episode_limit(&af, 1);
+    for (i = 0; i < sizeof(terminal_results) / sizeof(terminal_results[0]); i++)
+    {
+        smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+        af.state = SMOOTHAF_VLOG_AF_COMPLETE;
+        af.armed = 0;
+        af.episode_result = terminal_results[i];
+        af.session_commands = smoothaf_vlog_af_session_command_limit(&af);
+        smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+        af.state = SMOOTHAF_VLOG_AF_PROBING;
+        CHECK(af.commands == 0 &&
+              smoothaf_vlog_af_command_block_reason(&af, 1, 1000) ==
+                  SMOOTHAF_VLOG_AF_BLOCK_NONE &&
+              smoothaf_vlog_af_can_command(&af, 1, 1000),
+              "a terminal episode gets a fresh command authorization despite prior session history");
+    }
+
+    /* Conventional recording endurance: one completed AUTO episode every five
+     * simulated seconds for ten minutes.  AUTO has already selected its side;
+     * this loop exercises the real per-episode command gate without allowing
+     * old session telemetry to become a permanent authorization. */
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_LEGACY_HC);
+    smoothaf_vlog_af_set_episode_limit(&af, 1);
+    for (i = 0; i < 120; i++)
+    {
+        uint32_t now = 1000u + (uint32_t)i * 5000u;
+        smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+        af.auto_probe_enabled = 1;
+        af.auto_probe_done = 1;
+        af.auto_probe_result = SMOOTHAF_AUTO_FIRST_IMPROVED;
+        af.state = SMOOTHAF_VLOG_AF_PROBING;
+        CHECK(smoothaf_vlog_af_can_command(&af, 1, now),
+              "AUTO remains commandable during a long conventional recording");
+        smoothaf_vlog_af_record_command(&af, now);
+        af.awaiting_result = 0;
+        af.state = SMOOTHAF_VLOG_AF_PROBING;
+        smoothaf_vlog_af_record_result(&af, 1000, now + 120);
+        CHECK(!af.armed && af.episode_result == SMOOTHAF_VLOG_AF_RESULT_NO_IMPROVEMENT,
+              "each AUTO recording attempt publishes a terminal result");
+    }
+    CHECK(af.session_commands == 120,
+          "session command history remains telemetry after ten simulated minutes");
+
+    smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+    CHECK(smoothaf_vlog_af_command_block_reason_for(
+              &af, SMOOTHAF_VLOG_AF_ACTIVE, 0, 601000) ==
+              SMOOTHAF_VLOG_AF_BLOCK_DISABLED,
+          "Enable OFF still blocks a fresh episode");
+    smoothaf_vlog_af_stop(&af);
+    CHECK(!smoothaf_vlog_af_can_command(&af, 1, 601000),
+          "STOP still prevents new commands after continuity recovery");
+}
+
 int main(void)
 {
     struct smoothaf_monitor m;
@@ -1828,6 +1895,7 @@ int main(void)
     test_command_budgets_and_deadline();
     test_operation_mode_policy();
     test_failure_policy_does_not_reset_on_valid_sample();
+    test_session_command_history_does_not_block_new_episodes();
 
     smoothaf_vlog_af_init(&af);
     CHECK(af.mode == SMOOTHAF_VLOG_AF_OFF && !af.armed,
@@ -1875,12 +1943,14 @@ int main(void)
     smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
     af.state = SMOOTHAF_VLOG_AF_PROBING;
     CHECK(af.commands == 0 &&
-          af.session_commands == smoothaf_vlog_af_session_command_limit(&af),
-          "new episode resets only its counter, not the session budget");
-    CHECK(smoothaf_vlog_af_commands_available(&af) == 0 &&
+          af.session_commands == smoothaf_vlog_af_session_command_limit(&af) &&
+          af.session_commands_at_episode_start == af.session_commands,
+          "new episode keeps session telemetry but snapshots its own budget origin");
+    CHECK(smoothaf_vlog_af_commands_available(&af) ==
+              smoothaf_vlog_af_episode_command_limit(&af) &&
           smoothaf_vlog_af_command_block_reason(&af, 1, 1000) ==
-          SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT,
-          "second episode reports the global session limit explicitly");
+          SMOOTHAF_VLOG_AF_BLOCK_NONE,
+          "second episode receives a fresh command budget");
     CHECK(strcmp(smoothaf_vlog_af_block_name(SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT),
                  "SESSION_LIMIT") == 0,
           "command-block reason has a diagnostic name");
@@ -1890,7 +1960,7 @@ int main(void)
     CHECK(smoothaf_vlog_af_commands_available(&af) ==
               smoothaf_vlog_af_algorithm_command_limit(&af) &&
           smoothaf_vlog_af_can_command(&af, 1, 1000),
-          "restarting the monitor is the explicit session-budget recovery");
+          "a fresh monitor session also starts with a fresh episode budget");
 
     smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
     af.state = SMOOTHAF_VLOG_AF_PROBING;
