@@ -32,6 +32,7 @@
 #include "smoothaf_logger_fio.h"
 #include "smoothaf_menu_toggle.h"
 #include "smoothaf_task_lifecycle.h"
+#include "smoothaf_af_lifecycle.h"
 #include "smoothaf_d1.h"
 #include "smoothaf_observability.h"
 #include "smoothaf_stage.h"
@@ -1201,11 +1202,14 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
  * smoothaf_episode_summary_publish(). */
 static void smoothaf_start_af_consume_pending(void)
 {
-    if (!smoothaf_start_af_pending || !smoothaf_monitor.enabled ||
-        !smoothaf_monitor_task_requested || smoothaf_cancel ||
-        smoothaf_task_stop_requested || smoothaf_monitor_deinit ||
-        !smoothaf_af_episode_complete || smoothaf_af_episode_summary_pending ||
-        smoothaf_vlog_af.armed || smoothaf_vlog_af.awaiting_result)
+    if (!smoothaf_start_af_pending_can_consume(
+            smoothaf_start_af_pending, smoothaf_monitor.enabled,
+            smoothaf_monitor_task_requested, smoothaf_cancel,
+            smoothaf_task_stop_requested, smoothaf_monitor_deinit,
+            smoothaf_af_episode_id, smoothaf_af_episode_complete,
+            smoothaf_af_episode_executable, smoothaf_af_episode_summary_pending,
+            smoothaf_vlog_af.armed,
+            smoothaf_vlog_af.awaiting_result))
         return;
     smoothaf_start_af_pending = 0;
     /* ACTIVE CONTINUOUS may leave a reusable consent latch after a normal

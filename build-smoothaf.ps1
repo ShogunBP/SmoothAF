@@ -202,7 +202,7 @@ if ($ArmVerify) {
         New-Item -ItemType Directory -Path $integration -Force | Out-Null
         $sourceFiles = @(
             'smoothaf.c', 'smoothaf_core.h', 'smoothaf_algorithm.h', 'smoothaf_controller.h', 'smoothaf_direction.h',
-            'smoothaf_recovery.h', 'smoothaf_build_id.h', 'smoothaf_logger.h', 'smoothaf_logger.c',
+            'smoothaf_recovery.h', 'smoothaf_af_lifecycle.h', 'smoothaf_build_id.h', 'smoothaf_logger.h', 'smoothaf_logger.c',
             'smoothaf_observability.h', 'smoothaf_observability.c', 'smoothaf_logger_fio.h',
             'smoothaf_logger_fio.c', 'smoothaf_menu_toggle.h', 'smoothaf_task_lifecycle.h',
             'smoothaf_d1.h', 'smoothaf_stage.h', 'smoothaf_measurement.h', 'smoothaf_measure_task.h',
@@ -268,6 +268,7 @@ try {
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_controller.h') $integration -Force
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_direction.h') $integration -Force
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_recovery.h') $integration -Force
+    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_af_lifecycle.h') $integration -Force
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_build_id.h') $integration -Force
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_logger.h') $integration -Force
     Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_logger.c') $integration -Force

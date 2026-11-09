@@ -2,6 +2,7 @@
 #include <string.h>
 #include "../src/smoothaf_menu_toggle.h"
 #include "../src/smoothaf_task_lifecycle.h"
+#include "../src/smoothaf_af_lifecycle.h"
 #include "../src/smoothaf_runtime.h"
 #include "../src/smoothaf_stage.h"
 #include "../src/smoothaf_measurement.h"
@@ -380,6 +381,32 @@ static void test_continuous_production_policy_adapter(void)
           "production-style REC transition closes the episode boundary");
 }
 
+static void test_first_start_pending_is_consumable(void)
+{
+    CHECK(smoothaf_start_af_pending_can_consume(
+              1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+          "first Start AF is consumable without a prior episode");
+    CHECK(!smoothaf_start_af_pending_can_consume(
+              1, 1, 1, 0, 0, 0, 7, 0, 1, 0, 0, 0),
+          "an incomplete executable episode keeps restart pending");
+    CHECK(smoothaf_start_af_pending_can_consume(
+              1, 1, 1, 0, 0, 0, 7, 1, 1, 0, 0, 0),
+          "a terminal executable episode permits restart consumption");
+    CHECK(smoothaf_start_af_pending_can_consume(
+              1, 1, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0),
+          "a non-executable ARM lifecycle can be replaced safely");
+    CHECK(!smoothaf_start_af_pending_can_consume(
+              1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0) &&
+          !smoothaf_start_af_pending_can_consume(
+              1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0),
+          "STOP and cancellation preserve the safety gate");
+    CHECK(!smoothaf_start_af_pending_can_consume(
+              1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0) &&
+          !smoothaf_start_af_pending_can_consume(
+              1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0),
+          "summary publication and active episodes keep pending deferred");
+}
+
 static void test_production_lifecycle_owner_order(void)
 {
     struct lifecycle_probe probe;
@@ -436,6 +463,7 @@ int main(void)
     test_measurement_frame_seam();
     test_measure_task_execution();
     test_continuous_production_policy_adapter();
+    test_first_start_pending_is_consumable();
     test_production_lifecycle_owner_order();
     test_task_failure_publication();
     if (failures) {
