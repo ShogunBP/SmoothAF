@@ -49,7 +49,16 @@ int main(void)
     expect(snapshot, "HOLD", "converged passive controller is hold");
     snapshot.adaptive_lifecycle = SMOOTHAF_START_AF_ADAPTIVE_SEARCHING;
     expect(snapshot, "SEARCHING", "searching adaptive controller is searching");
-    snapshot.adaptive_enabled = 0; snapshot.current_block = 1;
+    snapshot.adaptive_enabled = 0;
+    snapshot.classic_hold_lifecycle = SMOOTHAF_START_AF_CLASSIC_CONVERGED;
+    snapshot.armed = 1; snapshot.episode_state = SMOOTHAF_START_AF_EPISODE_WAITING;
+    expect(snapshot, "HOLD", "Classic converged passive controller is hold");
+    snapshot.classic_hold_lifecycle = SMOOTHAF_START_AF_CLASSIC_SEARCHING;
+    expect(snapshot, "SEARCHING", "Classic searching controller is searching");
+    snapshot.classic_hold_lifecycle = SMOOTHAF_START_AF_CLASSIC_REACQUIRE;
+    expect(snapshot, "PROBING", "Classic reacquire controller is probing");
+    snapshot.classic_hold_lifecycle = SMOOTHAF_START_AF_CLASSIC_SEARCHING;
+    snapshot.current_block = 1;
     expect(snapshot, "BLOCKED", "current block is shown, not historical result");
     snapshot.pending = 1; expect(snapshot, "RESTART PENDING", "pending restart has precedence");
     if (failures) return 1;

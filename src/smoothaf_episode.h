@@ -18,6 +18,8 @@ static inline void smoothaf_episode_configure_adaptive(
      * those controllers reserve their own command/position state. */
     af->adaptive_enabled = enabled &&
         af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG ? 1 : 0;
+    af->classic_hold_enabled = !af->adaptive_enabled &&
+        af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG ? 1 : 0;
     af->adaptive_confidence = confidence ? 1 : 0;
     af->adaptive_texture_valid = texture_valid ? 1 : 0;
     af->adaptive_blur_confirmed = blur_confirmed ? 1 : 0;
@@ -256,6 +258,11 @@ static inline int smoothaf_episode_next_command(
          af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CONVERGED ||
           af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_REACQUIRE))
         return 2;
+    if (smoothaf_vlog_af_classic_hold_active(af) &&
+        (af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CANDIDATE ||
+         af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED ||
+         af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_REACQUIRE))
+        return 2;
     /* AUTO and recovery remain separate physical paths. */
     if (af->adaptive_enabled && af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
         (af->auto_probe_done || !af->auto_probe_enabled))
@@ -315,6 +322,12 @@ static inline int smoothaf_episode_next_command(
     if (direction) *direction = af->direction;
     if (step) *step = effective_controller_step;
     return 1;
+}
+
+static inline void smoothaf_episode_record_classic_hold_result(
+    struct smoothaf_vlog_af *af, int score)
+{
+    (void)smoothaf_vlog_af_classic_hold_result(af, score);
 }
 
 static inline void smoothaf_episode_record_adaptive_result(

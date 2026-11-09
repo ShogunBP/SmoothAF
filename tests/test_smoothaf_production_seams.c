@@ -445,10 +445,17 @@ static void test_auto_rearms_after_provisional_exhaustion(void)
           "a fresh valid stable sample opens the bounded rearm seam");
 
     af.session_acquisitions = SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS;
-    CHECK(!smoothaf_vlog_af_should_recalibrate_provisional(
+    CHECK(smoothaf_vlog_af_should_recalibrate_provisional(
               &af, SMOOTHAF_MONITOR_STABLE,
               SMOOTHAF_MONITOR_REF_PROVISIONAL, 7, 1, 1),
-          "the session acquisition cap remains fail-closed");
+          "fresh valid evidence can reopen a capped production session");
+    smoothaf_vlog_af_rearm_after_valid_observation(&af);
+    CHECK(af.session_acquisitions == 0 &&
+          af.automatic_rearm_armed && af.continuous_armed && !af.armed &&
+          smoothaf_vlog_af_should_acquire_continuous(
+              &af, SMOOTHAF_MONITOR_REF_PROVISIONAL, 7,
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 3000),
+          "production seam admits a bounded acquisition after rearming");
 }
 
 static void test_d1_rejects_zero_valid_collection(void)

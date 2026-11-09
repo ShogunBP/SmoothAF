@@ -1032,10 +1032,16 @@ static void test_exhausted_provisional_epoch_rearms_only_after_measurement(void)
           "new reference epoch admits another bounded acquisition");
 
     af.session_acquisitions = SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS;
-    CHECK(!smoothaf_vlog_af_should_recalibrate_provisional(
+    CHECK(smoothaf_vlog_af_should_recalibrate_provisional(
               &af, monitor.state, monitor.reference_state,
               monitor.reference_epoch, sample.valid, sample.confident),
-          "session acquisition cap remains a hard safety boundary");
+          "fresh valid evidence can reopen a capped provisional session");
+    smoothaf_vlog_af_rearm_after_valid_observation(&af);
+    CHECK(af.session_acquisitions == 0 &&
+          smoothaf_vlog_af_should_acquire_continuous(
+              &af, monitor.reference_state, monitor.reference_epoch,
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 3000),
+          "reopened provisional epoch admits a bounded acquisition");
 }
 
 static void test_environmental_abort_is_not_af_failure(void)
@@ -2045,6 +2051,17 @@ static void test_session_command_history_does_not_block_new_episodes(void)
     smoothaf_vlog_af_stop(&af);
     CHECK(!smoothaf_vlog_af_can_command(&af, 1, 601000),
           "STOP still prevents new commands after continuity recovery");
+    smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+    smoothaf_vlog_af_start_continuous_episode(&af, 1, 1000);
+    CHECK(smoothaf_vlog_af_environment_cancel_requested(
+              &af, SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 0),
+          "LiveView OFF cancels an armed continuous episode");
+    CHECK(!smoothaf_vlog_af_environment_cancel_requested(
+              &af, SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 1),
+          "LiveView ON does not cancel an armed episode");
+    CHECK(smoothaf_vlog_af_environment_cancel_requested(
+              &af, SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 0, 1),
+          "Enable OFF cancels an armed continuous episode");
 }
 
 int main(void)

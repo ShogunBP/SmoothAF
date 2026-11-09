@@ -126,6 +126,7 @@ struct smoothaf_af_overlay_snapshot
     int16_t physical_state;
     int16_t adaptive_enabled;
     int16_t adaptive_lifecycle;
+    int16_t classic_hold_lifecycle;
     int16_t episode_state;
     int16_t adaptive_stage;
     int16_t last_step;

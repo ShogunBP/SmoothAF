@@ -13,6 +13,12 @@ static void adaptive_result(struct smoothaf_vlog_af *af, int score, uint32_t now
     smoothaf_episode_record_adaptive_result(af, score);
 }
 
+static void classic_result(struct smoothaf_vlog_af *af, int score, uint32_t now)
+{
+    smoothaf_vlog_af_record_result(af, score, now);
+    smoothaf_episode_record_classic_hold_result(af, score);
+}
+
 struct sim_trace
 {
     uint32_t at_ms;
@@ -842,6 +848,61 @@ static void test_adaptive_auto_then_candidate_hysteresis(void)
           "only the second consistent stationary confirmation publishes HOLD");
 }
 
+static void test_classic_convergence_hold_and_reacquire(void)
+{
+    struct smoothaf_vlog_af af;
+    int direction;
+    int step;
+    uint32_t commands;
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 1000);
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+    smoothaf_episode_configure_adaptive(&af, 0, 1, 1, 1, 5, 2, 1, 3, 8);
+    af.continuous_armed = 1;
+    af.automatic_rearm_armed = 1;
+
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 1, &direction, &step) == 1,
+          "Classic starts with a bounded movement");
+    smoothaf_episode_commit_move(&af, direction, step, 100);
+    classic_result(&af, 1100, 220);
+    CHECK(af.classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CANDIDATE,
+          "Classic near-best result opens a passive candidate");
+    commands = af.commands;
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 1, &direction, &step) == 2 &&
+          af.commands == commands,
+          "Classic candidate requests observation without movement");
+    CHECK(!smoothaf_vlog_af_classic_hold_observe(&af, 1100, 1, 1, 1) &&
+          af.classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CANDIDATE,
+          "Classic first stationary confirmation remains provisional");
+    CHECK(smoothaf_vlog_af_classic_hold_observe(&af, 1095, 1, 1, 1) &&
+          af.classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED,
+          "Classic second stationary confirmation enters HOLD");
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 1, &direction, &step) == 2 &&
+          af.commands == commands && af.armed,
+          "Classic HOLD is passive and keeps the episode armed");
+    CHECK(smoothaf_vlog_af_classic_hold_observe(&af, 800, 1, 1, 0) &&
+          af.classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED,
+          "Classic HOLD ignores one transient loss");
+    CHECK(!smoothaf_vlog_af_classic_hold_observe(&af, 780, 1, 1, 0) &&
+          af.classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_REACQUIRE,
+          "Classic HOLD releases only after sustained loss");
+    CHECK(!smoothaf_vlog_af_classic_hold_observe(&af, 1090, 1, 1, 1) &&
+          af.classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_SEARCHING,
+          "Classic REACQUIRE returns to searching on valid evidence");
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_A,
+                                        1, 1, &direction, &step) == 1 &&
+          af.commands == commands,
+          "Classic resumes bounded movement only after reacquire evidence");
+    smoothaf_episode_commit_move(&af, direction, step, 500);
+    CHECK(af.commands == commands + 1,
+          "Classic movement is counted only when a command is committed");
+}
+
 static void test_adaptive_convergence_hold_and_reacquire(void)
 {
     struct smoothaf_vlog_af af;
@@ -1127,6 +1188,7 @@ int main(void)
     test_adaptive_budget_trace();
     test_adaptive_hunting_trace();
     test_adaptive_convergence_hold_and_reacquire();
+    test_classic_convergence_hold_and_reacquire();
     test_extreme_budget_comparison();
     test_fixed_deadline_and_limits();
     test_recovery_with_physical_trace();

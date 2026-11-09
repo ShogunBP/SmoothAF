@@ -27,6 +27,7 @@ struct smoothaf_authorization
     volatile uint32_t episode_generation;
     volatile int episode_active;
     volatile int revoked;
+    volatile int explicit_prepared;
     /* This is a short authorization lock, never held across lens_focus().
      * STOP/OFF may take it briefly, but never waits for the physical call. */
     volatile uint32_t authorization_lock;
@@ -88,6 +89,7 @@ static inline void smoothaf_authorization_init(
     auth->episode_generation = 0u;
     auth->episode_active = 0;
     auth->revoked = 0;
+    auth->explicit_prepared = 0;
     auth->authorization_lock = 0u;
     auth->command_generation = 0u;
     auth->command_in_flight = 0;
@@ -103,6 +105,7 @@ static inline void smoothaf_authorization_invalidate(
     next = auth->generation + 1u;
     if (next == 0u) next = 1u;
     auth->revoked = 1;
+    auth->explicit_prepared = 0;
     auth->generation = next;
     smoothaf_authorization_unlock(auth);
 }
@@ -112,22 +115,36 @@ static inline void smoothaf_authorization_prepare_explicit_episode(
 {
     if (!auth) return;
     smoothaf_authorization_lock(auth);
-    /* A new user arm is a legitimate new authorization boundary. */
-    auth->revoked = 0;
+    /* A new user arm is a legitimate new authorization boundary.  Do not
+     * clear revocation while an old episode is active: STOP/OFF may have
+     * invalidated that worker and the explicit marker must only authorize a
+     * later terminal boundary. */
+    if (!auth->episode_active) auth->revoked = 0;
     auth->episode_generation = auth->generation;
+    auth->explicit_prepared = 1;
     smoothaf_authorization_unlock(auth);
 }
 
-static inline void smoothaf_authorization_begin_episode(
+static inline int smoothaf_authorization_begin_episode(
     struct smoothaf_authorization *auth)
 {
-    if (!auth) return;
+    int admitted = 0;
+    if (!auth) return 0;
     smoothaf_authorization_lock(auth);
-    /* A new episode is allowed only after the previous one is terminal. */
-    if (!auth->episode_active) auth->revoked = 0;
-    auth->episode_generation = auth->generation;
-    auth->episode_active = 1;
+    /* Revocation is sticky until an explicit Enable=ON recovery.  In
+     * particular, STOP/OFF between the caller's gate check and this boundary
+     * must not be cleared by a late episode admission. */
+    if (!auth->episode_active &&
+        (!auth->revoked || auth->explicit_prepared))
+    {
+        auth->revoked = 0;
+        auth->explicit_prepared = 0;
+        auth->episode_generation = auth->generation;
+        auth->episode_active = 1;
+        admitted = 1;
+    }
     smoothaf_authorization_unlock(auth);
+    return admitted;
 }
 
 static inline void smoothaf_authorization_end_episode(

@@ -46,6 +46,16 @@ static inline const char *smoothaf_stage_name(int stage)
 #define SMOOTHAF_ADAPTIVE_CONFIRMATIONS_REQUIRED 2
 #define SMOOTHAF_ADAPTIVE_LOSS_OBSERVATIONS_REQUIRED 2
 
+/* Classic AF uses the Current Vlog controller without Adaptive Stages.  Its
+ * lifecycle is separate from adaptive_lifecycle so Classic retains its
+ * historical step/budget semantics while gaining passive HOLD. */
+#define SMOOTHAF_CLASSIC_HOLD_SEARCHING  0
+#define SMOOTHAF_CLASSIC_HOLD_CANDIDATE  1
+#define SMOOTHAF_CLASSIC_HOLD_CONVERGED  2
+#define SMOOTHAF_CLASSIC_HOLD_REACQUIRE  3
+#define SMOOTHAF_CLASSIC_HOLD_CONFIRMATIONS_REQUIRED 2
+#define SMOOTHAF_CLASSIC_HOLD_LOSS_OBSERVATIONS_REQUIRED 2
+
 /* Adaptive Stages owns an independent integer budget.  The persisted key was
  * already a value (8 or 16), rather than a choice index, so those historical
  * values remain unchanged while the menu now exposes the complete range. */

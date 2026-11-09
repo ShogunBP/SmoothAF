@@ -19,6 +19,10 @@
 #define SMOOTHAF_START_AF_ADAPTIVE_CONVERGED 2
 #define SMOOTHAF_START_AF_ADAPTIVE_CANDIDATE 1
 #define SMOOTHAF_START_AF_ADAPTIVE_REACQUIRE 3
+#define SMOOTHAF_START_AF_CLASSIC_SEARCHING 0
+#define SMOOTHAF_START_AF_CLASSIC_CANDIDATE 1
+#define SMOOTHAF_START_AF_CLASSIC_CONVERGED 2
+#define SMOOTHAF_START_AF_CLASSIC_REACQUIRE 3
 #define SMOOTHAF_START_AF_NEXT_BLOCK_NONE 0
 #define SMOOTHAF_START_AF_NEXT_BLOCK_SAFETY_PAUSED 4
 #define SMOOTHAF_START_AF_NEXT_BLOCK_ACQUIRE_EXHAUSTED 11
@@ -35,6 +39,7 @@ struct smoothaf_start_af_presentation_snapshot
     int episode_state;
     int adaptive_enabled;
     int adaptive_lifecycle;
+    int classic_hold_lifecycle;
     int next_episode_block;
     int current_block;
 };
@@ -60,14 +65,20 @@ static inline const char *smoothaf_start_af_presentation(
             return "SETTLING";
         if (snapshot->episode_state == SMOOTHAF_START_AF_EPISODE_PROBING)
             return "PROBING";
-        if (snapshot->adaptive_enabled &&
-            snapshot->adaptive_lifecycle == SMOOTHAF_START_AF_ADAPTIVE_CONVERGED)
+        if ((snapshot->adaptive_enabled &&
+             snapshot->adaptive_lifecycle == SMOOTHAF_START_AF_ADAPTIVE_CONVERGED) ||
+            (!snapshot->adaptive_enabled &&
+             snapshot->classic_hold_lifecycle == SMOOTHAF_START_AF_CLASSIC_CONVERGED))
             return "HOLD";
-        if (snapshot->adaptive_enabled &&
-            snapshot->adaptive_lifecycle == SMOOTHAF_START_AF_ADAPTIVE_SEARCHING)
+        if ((snapshot->adaptive_enabled &&
+             snapshot->adaptive_lifecycle == SMOOTHAF_START_AF_ADAPTIVE_SEARCHING) ||
+            (!snapshot->adaptive_enabled &&
+             snapshot->classic_hold_lifecycle == SMOOTHAF_START_AF_CLASSIC_SEARCHING))
             return "SEARCHING";
-        if (snapshot->adaptive_enabled &&
-            snapshot->adaptive_lifecycle == SMOOTHAF_START_AF_ADAPTIVE_REACQUIRE)
+        if ((snapshot->adaptive_enabled &&
+             snapshot->adaptive_lifecycle == SMOOTHAF_START_AF_ADAPTIVE_REACQUIRE) ||
+            (!snapshot->adaptive_enabled &&
+             snapshot->classic_hold_lifecycle == SMOOTHAF_START_AF_CLASSIC_REACQUIRE))
             return "PROBING";
         return "READY";
     }

@@ -573,7 +573,15 @@ struct smoothaf_vlog_af
     int adaptive_fine_step;
     int adaptive_passive_reacquires;
     int adaptive_passive_measurement;
+    int classic_hold_passive_measurement;
+    int classic_hold_enabled;
     int adaptive_no_progress;
+    /* Classic HOLD is independent of Adaptive Stages and is active only for
+     * Current Vlog with Adaptive OFF. */
+    int classic_hold_lifecycle;
+    int classic_hold_confirmations;
+    int classic_hold_loss_observations;
+    int classic_hold_candidate_score;
     /* Current Vlog Adaptive Stages confirmation lifecycle.  These fields are
      * inert for Adaptive OFF, Adaptive HC and Normal AF. */
     int adaptive_lifecycle;
@@ -656,6 +664,107 @@ static inline int smoothaf_vlog_af_adaptive_stages_active(
 {
     return af->adaptive_enabled &&
            af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG;
+}
+
+static inline int smoothaf_vlog_af_classic_hold_active(
+    const struct smoothaf_vlog_af *af)
+{
+    return af->classic_hold_enabled &&
+           (af->mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+            af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) &&
+           af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
+           !af->adaptive_enabled;
+}
+
+static inline int smoothaf_vlog_af_classic_hold_searching(
+    const struct smoothaf_vlog_af *af)
+{
+    return smoothaf_vlog_af_classic_hold_active(af) &&
+           af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_SEARCHING;
+}
+
+/* Classic candidate/confirmation lifecycle.  It is passive by construction:
+ * the caller must provide a valid stationary observation before HOLD is
+ * entered or released. */
+static inline int smoothaf_vlog_af_classic_hold_result(
+    struct smoothaf_vlog_af *af, int score)
+{
+    int deadband;
+    if (!smoothaf_vlog_af_classic_hold_active(af)) return 0;
+    deadband = smoothaf_vlog_af_deadband(af->best);
+    if (af->classic_hold_lifecycle != SMOOTHAF_CLASSIC_HOLD_SEARCHING ||
+        af->commands == 0 ||
+        score + deadband < af->best ||
+        af->best <= af->initial_score + smoothaf_vlog_af_deadband(af->initial_score))
+        return 0;
+    af->previous_score = score;
+    af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_CANDIDATE;
+    af->classic_hold_confirmations = 0;
+    af->classic_hold_loss_observations = 0;
+    af->classic_hold_candidate_score = score;
+    af->state = SMOOTHAF_VLOG_AF_PROBING;
+    af->episode_result = SMOOTHAF_VLOG_AF_RESULT_NO_IMPROVEMENT;
+    return 1;
+}
+
+static inline int smoothaf_vlog_af_classic_hold_observe(
+    struct smoothaf_vlog_af *af, int score, int confidence,
+    int texture, int stable)
+{
+    int deadband;
+    int consistent;
+    if (!smoothaf_vlog_af_classic_hold_active(af)) return 0;
+    deadband = smoothaf_vlog_af_deadband(af->classic_hold_candidate_score);
+    consistent = confidence && texture && stable &&
+                 score + deadband >= af->classic_hold_candidate_score &&
+                 score <= af->classic_hold_candidate_score + deadband;
+    if (af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CANDIDATE)
+    {
+        if (!consistent)
+        {
+            af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_REACQUIRE;
+            af->classic_hold_confirmations = 0;
+            af->classic_hold_loss_observations = 0;
+            return 0;
+        }
+        if (af->classic_hold_confirmations != INT32_MAX)
+            af->classic_hold_confirmations++;
+        if (af->classic_hold_confirmations >=
+            SMOOTHAF_CLASSIC_HOLD_CONFIRMATIONS_REQUIRED)
+        {
+            af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_CONVERGED;
+            af->classic_hold_loss_observations = 0;
+            af->episode_result = SMOOTHAF_VLOG_AF_RESULT_CONVERGED;
+            af->state = SMOOTHAF_VLOG_AF_WAITING;
+            return 1;
+        }
+        return 0;
+    }
+    if (af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED)
+    {
+        if (consistent)
+        {
+            af->classic_hold_loss_observations = 0;
+            return 1;
+        }
+        if (af->classic_hold_loss_observations != INT32_MAX)
+            af->classic_hold_loss_observations++;
+        if (af->classic_hold_loss_observations >=
+            SMOOTHAF_CLASSIC_HOLD_LOSS_OBSERVATIONS_REQUIRED)
+        {
+            af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_REACQUIRE;
+            af->classic_hold_confirmations = 0;
+            return 0;
+        }
+        return 1;
+    }
+    if (af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_REACQUIRE &&
+        consistent)
+    {
+        af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_SEARCHING;
+        af->classic_hold_loss_observations = 0;
+    }
+    return 0;
 }
 
 /* A candidate is created only at a usable local plateau near the logical best.
@@ -1075,9 +1184,9 @@ static inline int smoothaf_vlog_af_acquisition_exhausted(
 }
 
 /* After a bounded provisional series is exhausted, require one fresh valid
- * observation before opening a new reference epoch.  The session cap remains
- * intact; this seam only prevents the per-epoch cap from becoming a permanent
- * READY state while avoiding movement without a new measurement. */
+ * observation before opening a new reference epoch.  The session cap is a
+ * bounded series cap, not a permanent lock: valid stationary evidence is the
+ * only event allowed to establish a new bounded series. */
 static inline int smoothaf_vlog_af_should_recalibrate_provisional(
     const struct smoothaf_vlog_af *af, int monitor_state, int reference_state,
     int reference_epoch, int sample_valid, int sample_confident)
@@ -1085,9 +1194,21 @@ static inline int smoothaf_vlog_af_should_recalibrate_provisional(
     return sample_valid && sample_confident &&
            monitor_state == SMOOTHAF_MONITOR_STABLE &&
            reference_state == SMOOTHAF_MONITOR_REF_PROVISIONAL &&
-           af->session_acquisitions < SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS &&
            smoothaf_vlog_af_acquisition_exhausted(
                af, reference_state, reference_epoch);
+}
+
+/* A fresh valid observation opens a new safety-bounded acquisition series.  It
+ * clears only acquisition authorization history; it does not arm an episode,
+ * bypass Enable/STOP/safety gates, or authorize movement without the next
+ * valid monitor boundary. */
+static inline void smoothaf_vlog_af_rearm_after_valid_observation(
+    struct smoothaf_vlog_af *af)
+{
+    af->acquisition_epoch = -1;
+    af->acquisition_attempts = 0;
+    af->session_acquisitions = 0;
+    af->acquisition_attempt_active = 0;
 }
 
 /* Manual ACTIVE/DRY RUN arming is itself the authorization for one bounded
@@ -1340,6 +1461,7 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->last_decision_ms = 0;
     af->max_decision_ms = 0;
     af->adaptive_enabled = 0;
+    af->classic_hold_enabled = 0;
     af->adaptive_stage = SMOOTHAF_STAGE_MEDIUM;
     af->adaptive_previous_stage = SMOOTHAF_STAGE_MEDIUM;
     af->adaptive_trend = 0;
@@ -1366,6 +1488,11 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->adaptive_fine_step = SMOOTHAF_STAGE_FINE_CANDIDATE;
     af->adaptive_passive_reacquires = 0;
     af->adaptive_passive_measurement = 0;
+    af->classic_hold_passive_measurement = 0;
+    af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_SEARCHING;
+    af->classic_hold_confirmations = 0;
+    af->classic_hold_loss_observations = 0;
+    af->classic_hold_candidate_score = 0;
     af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_SEARCHING;
     af->adaptive_confirmations = 0;
     af->adaptive_loss_observations = 0;
@@ -1492,6 +1619,11 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->adaptive_movements = 0;
     af->adaptive_passive_reacquires = 0;
     af->adaptive_passive_measurement = 0;
+    af->classic_hold_passive_measurement = 0;
+    af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_SEARCHING;
+    af->classic_hold_confirmations = 0;
+    af->classic_hold_loss_observations = 0;
+    af->classic_hold_candidate_score = 0;
     af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_SEARCHING;
     af->adaptive_confirmations = 0;
     af->adaptive_loss_observations = 0;
@@ -1851,9 +1983,11 @@ static inline int smoothaf_vlog_af_timeout_due(
     const struct smoothaf_vlog_af *af, uint32_t now)
 {
     return af->armed && af->command_started &&
-           !(af->adaptive_enabled &&
-             af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
-             af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CONVERGED) &&
+           !(af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
+             ((af->adaptive_enabled &&
+               af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CONVERGED) ||
+              (!af->adaptive_enabled &&
+               af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED))) &&
            (int32_t)(now - af->deadline_ms) >= 0;
 }
 
@@ -2009,6 +2143,16 @@ static inline int smoothaf_vlog_af_should_cancel(
            mode != af->mode;
 }
 
+static inline int smoothaf_vlog_af_environment_cancel_requested(
+    const struct smoothaf_vlog_af *af, int mode, int enabled, int liveview)
+{
+    return (af->armed || af->continuous_armed || af->automatic_rearm_armed) &&
+           (mode != af->mode ||
+            ((mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+              mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) &&
+             (!enabled || !liveview)));
+}
+
 /* An episode armed as DRY RUN must stay dry even if the menu mode changes,
  * and switching a live episode to DRY RUN must stop physical commands. */
 static inline int smoothaf_vlog_af_uses_dry_run(
@@ -2055,10 +2199,10 @@ static inline int smoothaf_vlog_af_record_result(
         af->best = score;
         af->best_position = af->current_position;
     }
-    /* Adaptive Stages must keep a near-best plateau armed long enough to
-     * request its stationary confirmations.  The generic Current Vlog path
-     * historically completed on the first neutral sample; retain that legacy
-     * behavior when the feature is OFF. */
+    if (smoothaf_vlog_af_classic_hold_result(af, score))
+        return 1;
+    /* Adaptive Stages and Classic HOLD must keep a near-best plateau armed
+     * long enough to request stationary confirmations. */
     if (adaptive && delta >= -deadband && delta <= deadband &&
         score + deadband >= af->best &&
         af->best > af->initial_score + smoothaf_vlog_af_deadband(af->initial_score))
