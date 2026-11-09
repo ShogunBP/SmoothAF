@@ -524,6 +524,10 @@ static void smoothaf_af_overlay_publish(int current_block)
     snapshot->armed = smoothaf_vlog_af.armed;
     snapshot->awaiting_result = smoothaf_vlog_af.awaiting_result;
     snapshot->automatic_rearm_armed = smoothaf_vlog_af.automatic_rearm_armed;
+    snapshot->next_episode_block = smoothaf_vlog_af_next_episode_block_reason_for(
+        &smoothaf_vlog_af, smoothaf_monitor.state,
+        smoothaf_monitor.reference_state, smoothaf_monitor.reference_epoch,
+        smoothaf_vlog_af_mode, smoothaf_enabled, (uint32_t)get_ms_clock());
     snapshot->physical_state = smoothaf_physical_movement_state;
     snapshot->adaptive_enabled = smoothaf_vlog_af.adaptive_enabled;
     snapshot->adaptive_lifecycle = smoothaf_vlog_af.adaptive_lifecycle;
@@ -2647,7 +2651,8 @@ static void smoothaf_vlog_af_fail(int result, int block)
     {
         if (smoothaf_vlog_af.acquisition_attempt_active)
             smoothaf_vlog_af_note_acquisition_failure(&smoothaf_vlog_af, now);
-        smoothaf_vlog_af_pause_automatic(&smoothaf_vlog_af, result, now);
+        smoothaf_vlog_af_pause_automatic_with_block(
+            &smoothaf_vlog_af, result, block, now);
     }
     else
     {
@@ -2809,7 +2814,7 @@ static void smoothaf_monitor_task(void)
             smoothaf_af_publish_technical_block(measure_block);
             if (smoothaf_vlog_af.armed && smoothaf_vlog_af.awaiting_result)
                 smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_BLOCKED,
-                                      measure_block);
+                                      SMOOTHAF_VLOG_AF_BLOCK_SAFETY_GATE);
             smoothaf_monitor_record_blocked(&smoothaf_monitor);
             smoothaf_monitor_record_skip(&smoothaf_monitor);
             smoothaf_monitor_schedule_after(&smoothaf_monitor, (uint32_t)get_ms_clock());
@@ -2918,7 +2923,19 @@ static void smoothaf_monitor_task(void)
         post_move_lighting = 0;
         monitor_accept_done = 0;
         if (!post_move_sample)
+        {
+            /* A provisional acquisition series is bounded per epoch.  Once
+             * exhausted, a fresh valid/stable observation opens a new epoch;
+             * this is the only re-arm path and it performs no movement.  The
+             * session acquisition cap remains enforced by the AF gate. */
+            if (smoothaf_vlog_af_should_recalibrate_provisional(
+                    &smoothaf_vlog_af, smoothaf_monitor.state,
+                    smoothaf_monitor.reference_state,
+                    smoothaf_monitor.reference_epoch, sample.valid,
+                    sample.confident))
+                smoothaf_monitor_invalidate_reference(&smoothaf_monitor);
             smoothaf_monitor_accept(&smoothaf_monitor, &sample, completed);
+        }
         else if (!post_move_settled)
         {
             /* A monitor tick can occur before the configured post-move window.
@@ -5027,6 +5044,7 @@ static const char *smoothaf_overlay_state_name(
     presentation.episode_state = snapshot->episode_state;
     presentation.adaptive_enabled = snapshot->adaptive_enabled;
     presentation.adaptive_lifecycle = snapshot->adaptive_lifecycle;
+    presentation.next_episode_block = snapshot->next_episode_block;
     presentation.current_block = snapshot->current_block_is_command
                                ? snapshot->current_block : 0;
     return smoothaf_start_af_presentation(&presentation);
@@ -5250,6 +5268,10 @@ static MENU_UPDATE_FUNC(smoothaf_start_af_update)
     snapshot.episode_state = smoothaf_vlog_af.state;
     snapshot.adaptive_enabled = smoothaf_vlog_af_adaptive_stages_active(&smoothaf_vlog_af);
     snapshot.adaptive_lifecycle = smoothaf_vlog_af.adaptive_lifecycle;
+    snapshot.next_episode_block = smoothaf_vlog_af_next_episode_block_reason_for(
+        &smoothaf_vlog_af, smoothaf_monitor.state,
+        smoothaf_monitor.reference_state, smoothaf_monitor.reference_epoch,
+        smoothaf_vlog_af_mode, smoothaf_enabled, (uint32_t)get_ms_clock());
     snapshot.current_block = smoothaf_af_current_block_domain
                            ? smoothaf_af_current_block : 0;
     MENU_SET_VALUE("%s", smoothaf_start_af_presentation(&snapshot));

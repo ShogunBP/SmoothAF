@@ -150,6 +150,7 @@ struct smoothaf_d1_series
      * publication. A dropped telemetry record must not turn a complete
      * 30-sample measurement into a false collection error. */
     volatile int collection_integrity;
+    volatile uint32_t valid_samples;
     volatile int last_reject;
     struct smoothaf_d1_sample samples[SMOOTHAF_D1_MAX_SAMPLES];
     smoothaf_d1_publish_start_fn publish_start;
@@ -577,6 +578,7 @@ static inline int smoothaf_d1_series_record_metric(struct smoothaf_d1_series *se
     sample->laplacian = laplacian;
     sample->valid = valid ? 1u : 0u;
     sample->confident = confident ? 1u : 0u;
+    if (sample->valid) series->valid_samples++;
     sample->producer_id = producer_id;
     series->next_sequence = sequence + 1u;
     if (series->publish_sample) {
@@ -618,7 +620,7 @@ static inline int smoothaf_d1_series_finish(struct smoothaf_d1_series *series,
         series->status = status;
     if (series->status == SMOOTHAF_D1_STATUS_NORMAL &&
         (series->produced != series->requested ||
-         !series->collection_integrity))
+         !series->collection_integrity || !series->valid_samples))
         series->status = SMOOTHAF_D1_STATUS_ERROR;
     series->ended_ms = ended_ms;
     if (series->publish_end) {

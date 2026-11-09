@@ -19,6 +19,9 @@
 #define SMOOTHAF_START_AF_ADAPTIVE_CONVERGED 2
 #define SMOOTHAF_START_AF_ADAPTIVE_CANDIDATE 1
 #define SMOOTHAF_START_AF_ADAPTIVE_REACQUIRE 3
+#define SMOOTHAF_START_AF_NEXT_BLOCK_NONE 0
+#define SMOOTHAF_START_AF_NEXT_BLOCK_SAFETY_PAUSED 4
+#define SMOOTHAF_START_AF_NEXT_BLOCK_ACQUIRE_EXHAUSTED 11
 
 struct smoothaf_start_af_presentation_snapshot
 {
@@ -32,6 +35,7 @@ struct smoothaf_start_af_presentation_snapshot
     int episode_state;
     int adaptive_enabled;
     int adaptive_lifecycle;
+    int next_episode_block;
     int current_block;
 };
 
@@ -45,6 +49,10 @@ static inline const char *smoothaf_start_af_presentation(
     if (!snapshot->enabled || snapshot->af_mode == 0) return "INACTIVE";
     if (snapshot->current_block) return "BLOCKED";
     if (!snapshot->monitor_enabled) return "WAIT MONITOR";
+    if (snapshot->next_episode_block == SMOOTHAF_START_AF_NEXT_BLOCK_ACQUIRE_EXHAUSTED)
+        return "ACQUIRE EXHAUSTED";
+    if (snapshot->next_episode_block == SMOOTHAF_START_AF_NEXT_BLOCK_SAFETY_PAUSED)
+        return "SAFETY PAUSED";
     if (snapshot->armed || snapshot->awaiting_result)
     {
         if (snapshot->awaiting_result ||

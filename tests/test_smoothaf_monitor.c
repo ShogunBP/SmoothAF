@@ -933,6 +933,14 @@ static void test_initial_acquisition_policy(void)
               &af, SMOOTHAF_MONITOR_REF_PROVISIONAL, 2,
               SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 0),
           "a new scene epoch authorizes a new bounded acquisition");
+    af.acquisition_epoch = 1;
+    af.acquisition_attempts = 1;
+    CHECK(smoothaf_vlog_af_next_episode_block_reason_for(
+              &af, SMOOTHAF_MONITOR_STABLE, SMOOTHAF_MONITOR_REF_PROVISIONAL,
+              1, SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 0) ==
+              SMOOTHAF_VLOG_AF_NEXT_BLOCK_NONE,
+          "an intermediate acquisition attempt does not report exhaustion");
+    af.acquisition_attempts = SMOOTHAF_VLOG_AF_MAX_ACQUISITION_ATTEMPTS;
     CHECK(smoothaf_vlog_af_next_episode_block_reason_for(
               &af, SMOOTHAF_MONITOR_STABLE, SMOOTHAF_MONITOR_REF_PROVISIONAL,
               1, SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 0) ==
@@ -990,6 +998,44 @@ static void test_initial_acquisition_policy(void)
               1, SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 0) ==
               SMOOTHAF_VLOG_AF_NEXT_BLOCK_MONITOR,
           "a qualified reference still needs confirmed blur");
+}
+
+static void test_exhausted_provisional_epoch_rearms_only_after_measurement(void)
+{
+    struct smoothaf_vlog_af af;
+    struct smoothaf_monitor monitor;
+    struct smoothaf_monitor_sample sample = {1000, 0, 120, 100, 1, 1,
+                                             SMOOTHAF_MONITOR_METRIC_SAD, 0};
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+    af.acquisition_epoch = 4;
+    af.acquisition_attempts = SMOOTHAF_VLOG_AF_MAX_ACQUISITION_ATTEMPTS;
+    af.session_acquisitions = 3;
+    smoothaf_monitor_init(&monitor, SMOOTHAF_MONITOR_METRIC_SAD, 1);
+    smoothaf_monitor_set_reference(&monitor, &sample,
+                                   SMOOTHAF_MONITOR_REF_PROVISIONAL, 0, 100);
+    monitor.state = SMOOTHAF_MONITOR_STABLE;
+    monitor.reference_epoch = 4;
+
+    CHECK(smoothaf_vlog_af_should_recalibrate_provisional(
+              &af, monitor.state, monitor.reference_state,
+              monitor.reference_epoch, sample.valid, sample.confident),
+          "exhausted provisional AUTO waits for a fresh valid stable observation");
+    smoothaf_monitor_invalidate_reference(&monitor);
+    smoothaf_monitor_accept(&monitor, &sample, 200);
+    CHECK(monitor.reference_state == SMOOTHAF_MONITOR_REF_PROVISIONAL &&
+          monitor.reference_epoch == 5,
+          "fresh observation opens a new provisional reference epoch");
+    CHECK(smoothaf_vlog_af_should_acquire_continuous(
+              &af, monitor.reference_state, monitor.reference_epoch,
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 3000),
+          "new reference epoch admits another bounded acquisition");
+
+    af.session_acquisitions = SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS;
+    CHECK(!smoothaf_vlog_af_should_recalibrate_provisional(
+              &af, monitor.state, monitor.reference_state,
+              monitor.reference_epoch, sample.valid, sample.confident),
+          "session acquisition cap remains a hard safety boundary");
 }
 
 static void test_environmental_abort_is_not_af_failure(void)
@@ -1761,10 +1807,10 @@ static void test_automatic_rearm_terminal_policy(void)
         SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT,
         SMOOTHAF_VLOG_AF_RESULT_WORSE,
         SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN,
+        SMOOTHAF_VLOG_AF_RESULT_TIMEOUT,
         SMOOTHAF_VLOG_AF_RESULT_CONVERGED
     };
     const int fatal[] = {
-        SMOOTHAF_VLOG_AF_RESULT_TIMEOUT,
         SMOOTHAF_VLOG_AF_RESULT_FAILED,
         SMOOTHAF_VLOG_AF_RESULT_BLOCKED,
         SMOOTHAF_VLOG_AF_RESULT_CANCELLED
@@ -1792,6 +1838,101 @@ static void test_automatic_rearm_terminal_policy(void)
         CHECK(!af.automatic_rearm_armed && !af.continuous_armed,
               "fatal terminal result revokes automatic consent");
     }
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+    smoothaf_vlog_af_start_automatic_episode(
+        &af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+    smoothaf_vlog_af_pause_automatic_with_block(
+        &af, SMOOTHAF_VLOG_AF_RESULT_BLOCKED,
+        SMOOTHAF_VLOG_AF_BLOCK_SAFETY_GATE, 100);
+    CHECK(!af.automatic_rearm_armed && !af.continuous_armed,
+          "technical safety BLOCKED result revokes automatic consent");
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+    smoothaf_vlog_af_start_automatic_episode(
+        &af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+    smoothaf_vlog_af_pause_automatic_with_block(
+        &af, SMOOTHAF_VLOG_AF_RESULT_BLOCKED,
+        SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT, 100);
+    CHECK(af.automatic_rearm_armed && af.continuous_armed,
+          "episodic limit BLOCKED result preserves automatic consent");
+}
+
+static void test_active_continuous_ten_minute_endurance(void)
+{
+    const int terminal_results[] = {
+        SMOOTHAF_VLOG_AF_RESULT_IMPROVED,
+        SMOOTHAF_VLOG_AF_RESULT_WORSE,
+        SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN,
+        SMOOTHAF_VLOG_AF_RESULT_TIMEOUT,
+        SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT,
+        SMOOTHAF_VLOG_AF_RESULT_CONVERGED
+    };
+    struct smoothaf_vlog_af af;
+    size_t i;
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_LEGACY_HC);
+    smoothaf_vlog_af_set_episode_limit(&af, 1);
+    smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+
+    /* 120 measured episodes represent ten minutes at a five-second cadence.
+     * Every iteration admits one command only after the simulated post-move
+     * measurement boundary; no movement-only retry loop is permitted. */
+    for (i = 0; i < 120; i++)
+    {
+        uint32_t now = 1000u + (uint32_t)i * 5000u;
+        int result = terminal_results[i % (sizeof(terminal_results) /
+                                           sizeof(terminal_results[0]))];
+        smoothaf_vlog_af_update_continuous_latch(&af,
+                                                  SMOOTHAF_MONITOR_STABLE,
+                                                  now);
+        CHECK(smoothaf_vlog_af_should_resume_continuous(
+                  &af, SMOOTHAF_MONITOR_POSSIBLE_BLUR,
+                  SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, now),
+              "continuous AUTO admits the next measured episode during ten minutes");
+        smoothaf_vlog_af_start_continuous_episode(&af, 1, 1000);
+        af.state = SMOOTHAF_VLOG_AF_PROBING;
+        CHECK(smoothaf_vlog_af_can_command(&af, 1, now),
+              "each endurance episode retains its one-command budget");
+        smoothaf_vlog_af_record_command(&af, now);
+        af.awaiting_result = 0;
+        af.state = SMOOTHAF_VLOG_AF_PROBING;
+        af.post_move_score = 1000 + (int)i;
+        af.last_result_ms = now + 100;
+        af.episode_result = result;
+        smoothaf_vlog_af_complete_continuous_episode(&af, now + 100);
+        CHECK(!af.armed && af.continuous_armed &&
+              af.automatic_rearm_armed && af.commands == 1,
+              "terminal publication preserves consent and bounds movement per episode");
+    }
+
+    af.safety_paused = 1;
+    CHECK(!smoothaf_vlog_af_should_resume_continuous(
+              &af, SMOOTHAF_MONITOR_POSSIBLE_BLUR,
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 700000),
+          "SAFETY_PAUSED blocks continuation after endurance");
+    CHECK(smoothaf_vlog_af_next_episode_block_reason_for(
+              &af, SMOOTHAF_MONITOR_POSSIBLE_BLUR,
+              SMOOTHAF_MONITOR_REF_VALID, 0,
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 700000) ==
+              SMOOTHAF_VLOG_AF_NEXT_BLOCK_SAFETY_PAUSED,
+          "endurance diagnostics retain SAFETY_PAUSED provenance");
+    af.safety_paused = 0;
+    CHECK(!smoothaf_vlog_af_should_resume_continuous(
+              &af, SMOOTHAF_MONITOR_POSSIBLE_BLUR,
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 0, 700000),
+          "Enable OFF blocks continuation after endurance");
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    CHECK(af.algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG,
+          "controller selection remains replaceable at an episode boundary");
+    smoothaf_vlog_af_stop(&af);
+    CHECK(!smoothaf_vlog_af_should_resume_continuous(
+              &af, SMOOTHAF_MONITOR_POSSIBLE_BLUR,
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 700000),
+          "STOP revokes continuation after endurance");
 }
 
 static void test_failure_policy_does_not_reset_on_valid_sample(void)
@@ -1931,6 +2072,8 @@ int main(void)
     test_single_lighting_oscillation_preserves_reference();
     test_post_move_lighting_is_observable();
     test_initial_acquisition_policy();
+    test_exhausted_provisional_epoch_rearms_only_after_measurement();
+    test_active_continuous_ten_minute_endurance();
     test_environmental_abort_is_not_af_failure();
     test_reference_qualification_criteria();
     test_manual_provisional_probe_is_bounded();

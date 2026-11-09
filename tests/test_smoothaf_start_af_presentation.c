@@ -27,6 +27,11 @@ int main(void)
     snapshot = base(); snapshot.monitor_enabled = 0;
     expect(snapshot, "WAIT MONITOR", "unmonitored idle waits for monitor");
     snapshot = base(); expect(snapshot, "READY", "enabled monitored idle is ready");
+    snapshot.next_episode_block = SMOOTHAF_START_AF_NEXT_BLOCK_ACQUIRE_EXHAUSTED;
+    expect(snapshot, "ACQUIRE EXHAUSTED", "bounded acquisition exhaustion is visible");
+    snapshot.next_episode_block = SMOOTHAF_START_AF_NEXT_BLOCK_SAFETY_PAUSED;
+    expect(snapshot, "SAFETY PAUSED", "safety pause is visible");
+    snapshot.next_episode_block = SMOOTHAF_START_AF_NEXT_BLOCK_NONE;
     snapshot.armed = 1; snapshot.episode_state = SMOOTHAF_START_AF_EPISODE_PROBING;
     expect(snapshot, "PROBING", "probing episode is shown");
     snapshot.physical_state = SMOOTHAF_START_AF_PHYSICAL_MOVING;

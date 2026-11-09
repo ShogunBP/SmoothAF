@@ -25,6 +25,7 @@ int main(void)
     overlay.current_block = 0;
     overlay.current_block_is_command = 0;
     overlay.current_block_domain = 1;
+    overlay.next_episode_block = 11;
     overlay.last_terminal_reason = 11;
     overlay.last_terminal_reason_domain = 1;
     overlay.valid = 1;
@@ -34,7 +35,8 @@ int main(void)
     overlay.operation_mode = 0;
     overlay.step_valid = 1;
     CHECK(overlay.valid && overlay.commands_used <= overlay.command_budget &&
-          overlay.selected_controller == overlay.effective_controller,
+          overlay.selected_controller == overlay.effective_controller &&
+          overlay.next_episode_block == 11,
           "overlay snapshot is compact and read-only");
     {
         volatile struct smoothaf_af_overlay_snapshot published = overlay;

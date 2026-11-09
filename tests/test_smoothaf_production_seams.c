@@ -3,6 +3,8 @@
 #include "../src/smoothaf_menu_toggle.h"
 #include "../src/smoothaf_task_lifecycle.h"
 #include "../src/smoothaf_af_lifecycle.h"
+#include "../src/smoothaf_authorization.h"
+#include "../src/smoothaf_d1.h"
 #include "../src/smoothaf_runtime.h"
 #include "../src/smoothaf_stage.h"
 #include "../src/smoothaf_measurement.h"
@@ -26,6 +28,18 @@ static int probe_release_owner(struct lifecycle_probe *probe)
 }
 
 static int failures;
+
+static int production_lock(void *context)
+{
+    (void)context;
+    return 1;
+}
+
+static void production_unlock(void *context)
+{
+    (void)context;
+}
+
 static int toggle_calls;
 static int toggle_min;
 static int toggle_max;
@@ -381,6 +395,85 @@ static void test_continuous_production_policy_adapter(void)
           "production-style REC transition closes the episode boundary");
 }
 
+static void test_auto_rearms_after_recoverable_terminal_results(void)
+{
+    struct smoothaf_vlog_af af;
+    struct smoothaf_authorization authorization;
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+    smoothaf_vlog_af_start_continuous_episode(&af, 1, 1000);
+    smoothaf_authorization_init(&authorization);
+    smoothaf_authorization_begin_episode(&authorization);
+    smoothaf_vlog_af_pause_continuous(&af, SMOOTHAF_VLOG_AF_RESULT_TIMEOUT, 100);
+    smoothaf_authorization_end_episode(&authorization);
+
+    CHECK(af.continuous_armed && af.automatic_rearm_armed && !af.armed,
+          "recoverable timeout keeps AUTO continuous consent after terminal publication");
+    CHECK(!smoothaf_authorization_expired(&authorization),
+          "terminal publication releases the episode authorization without revoking AUTO");
+    smoothaf_vlog_af_update_continuous_latch(&af, SMOOTHAF_MONITOR_STABLE, 1000);
+    CHECK(smoothaf_vlog_af_should_resume_continuous(
+              &af, SMOOTHAF_MONITOR_POSSIBLE_BLUR,
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 1200),
+          "AUTO can admit a later episode after a recoverable timeout");
+}
+
+static void test_auto_rearms_after_provisional_exhaustion(void)
+{
+    struct smoothaf_vlog_af af;
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+    af.acquisition_epoch = 7;
+    af.acquisition_attempts = SMOOTHAF_VLOG_AF_MAX_ACQUISITION_ATTEMPTS;
+    af.session_acquisitions = 3;
+
+    CHECK(!smoothaf_vlog_af_should_acquire_continuous(
+              &af, SMOOTHAF_MONITOR_REF_PROVISIONAL, 7,
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 3000),
+          "the exhausted provisional epoch still blocks its old acquisition");
+    CHECK(smoothaf_vlog_af_next_episode_block_reason_for(
+              &af, SMOOTHAF_MONITOR_STABLE,
+              SMOOTHAF_MONITOR_REF_PROVISIONAL, 7,
+              SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 3000) ==
+              SMOOTHAF_VLOG_AF_NEXT_BLOCK_ACQUIRE_EXHAUSTED,
+          "production seam reports provisional acquisition exhaustion");
+    CHECK(smoothaf_vlog_af_should_recalibrate_provisional(
+              &af, SMOOTHAF_MONITOR_STABLE,
+              SMOOTHAF_MONITOR_REF_PROVISIONAL, 7, 1, 1),
+          "a fresh valid stable sample opens the bounded rearm seam");
+
+    af.session_acquisitions = SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS;
+    CHECK(!smoothaf_vlog_af_should_recalibrate_provisional(
+              &af, SMOOTHAF_MONITOR_STABLE,
+              SMOOTHAF_MONITOR_REF_PROVISIONAL, 7, 1, 1),
+          "the session acquisition cap remains fail-closed");
+}
+
+static void test_d1_rejects_zero_valid_collection(void)
+{
+    struct smoothaf_d1_gate gate;
+    struct smoothaf_d1_series series;
+    int reason = SMOOTHAF_D1_REJECT_NONE;
+    smoothaf_d1_gate_init(&gate, 0, 0, 0);
+    CHECK(!smoothaf_d1_series_start(&series, &gate, 7, 1000, 1,
+                                    0, 0, 0, 0, 0, 0, 0, &reason) &&
+          reason == SMOOTHAF_D1_REJECT_LOCK,
+          "D1 production seam fails closed when the shared lock is unavailable");
+
+    smoothaf_d1_gate_init(&gate, production_lock, production_unlock, 0);
+    CHECK(smoothaf_d1_series_start(&series, &gate, 8, 1000, 1,
+                                   0, 0, 0, 0, 0, 0, 0, &reason),
+          "D1 production seam starts a bounded collection");
+    CHECK(smoothaf_d1_series_record_metric(&series, 0, 1100, -1, 0, 0, 0,
+                                           0, 0, SMOOTHAF_D1_OWNER_D1),
+          "D1 records the production invalid-frame sample provenance");
+    CHECK(smoothaf_d1_series_finish(&series, SMOOTHAF_D1_STATUS_NORMAL, 1200) &&
+          series.status == SMOOTHAF_D1_STATUS_ERROR,
+          "D1 does not publish a normal result when its only frame is invalid");
+}
+
 static void test_first_start_pending_is_consumable(void)
 {
     CHECK(smoothaf_start_af_pending_can_consume(
@@ -463,6 +556,9 @@ int main(void)
     test_measurement_frame_seam();
     test_measure_task_execution();
     test_continuous_production_policy_adapter();
+    test_auto_rearms_after_recoverable_terminal_results();
+    test_auto_rearms_after_provisional_exhaustion();
+    test_d1_rejects_zero_valid_collection();
     test_first_start_pending_is_consumable();
     test_production_lifecycle_owner_order();
     test_task_failure_publication();

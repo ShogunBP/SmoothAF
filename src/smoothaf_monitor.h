@@ -1046,7 +1046,9 @@ static inline void smoothaf_vlog_af_begin_acquisition(
     struct smoothaf_vlog_af *af, int reference_epoch)
 {
     if (af->acquisition_epoch != reference_epoch)
+    {
         af->acquisition_attempts = 0;
+    }
     af->acquisition_epoch = reference_epoch;
     if (af->acquisition_attempts != INT32_MAX) af->acquisition_attempts++;
     if (af->session_acquisitions != INT32_MAX) af->session_acquisitions++;
@@ -1070,6 +1072,22 @@ static inline int smoothaf_vlog_af_acquisition_exhausted(
            ((af->acquisition_epoch == reference_epoch &&
              af->acquisition_attempts >= SMOOTHAF_VLOG_AF_MAX_ACQUISITION_ATTEMPTS) ||
             af->session_acquisitions >= SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS);
+}
+
+/* After a bounded provisional series is exhausted, require one fresh valid
+ * observation before opening a new reference epoch.  The session cap remains
+ * intact; this seam only prevents the per-epoch cap from becoming a permanent
+ * READY state while avoiding movement without a new measurement. */
+static inline int smoothaf_vlog_af_should_recalibrate_provisional(
+    const struct smoothaf_vlog_af *af, int monitor_state, int reference_state,
+    int reference_epoch, int sample_valid, int sample_confident)
+{
+    return sample_valid && sample_confident &&
+           monitor_state == SMOOTHAF_MONITOR_STABLE &&
+           reference_state == SMOOTHAF_MONITOR_REF_PROVISIONAL &&
+           af->session_acquisitions < SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS &&
+           smoothaf_vlog_af_acquisition_exhausted(
+               af, reference_state, reference_epoch);
 }
 
 /* Manual ACTIVE/DRY RUN arming is itself the authorization for one bounded
@@ -1103,8 +1121,6 @@ static inline int smoothaf_vlog_af_next_episode_block_reason_for(
         if (smoothaf_vlog_af_acquisition_exhausted(
                 af, reference_state, reference_epoch))
             return SMOOTHAF_VLOG_AF_NEXT_BLOCK_ACQUIRE_EXHAUSTED;
-        if (af->acquisition_epoch == reference_epoch)
-            return SMOOTHAF_VLOG_AF_NEXT_BLOCK_ACQUIRE_LIMIT;
     }
     else if (reference_state != SMOOTHAF_MONITOR_REF_VALID)
         return SMOOTHAF_VLOG_AF_NEXT_BLOCK_REFERENCE;
@@ -1853,6 +1869,7 @@ static inline int smoothaf_vlog_af_terminal_allows_rearm(int result)
         case SMOOTHAF_VLOG_AF_RESULT_IMPROVED:
         case SMOOTHAF_VLOG_AF_RESULT_WORSE:
         case SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN:
+        case SMOOTHAF_VLOG_AF_RESULT_TIMEOUT:
         case SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT:
         case SMOOTHAF_VLOG_AF_RESULT_BEST_RECOVERED:
         case SMOOTHAF_VLOG_AF_RESULT_BEST_NOT_RECOVERED:
@@ -1863,14 +1880,20 @@ static inline int smoothaf_vlog_af_terminal_allows_rearm(int result)
     }
 }
 
-static inline void smoothaf_vlog_af_pause_automatic(
-    struct smoothaf_vlog_af *af, int result, uint32_t now)
+static inline void smoothaf_vlog_af_pause_automatic_with_block(
+    struct smoothaf_vlog_af *af, int result, int block, uint32_t now)
 {
+    int episodic_block = block == SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT ||
+                         block == SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT ||
+                         block == SMOOTHAF_VLOG_AF_BLOCK_COOLDOWN;
+    int allows_rearm = smoothaf_vlog_af_terminal_allows_rearm(result) ||
+                       (result == SMOOTHAF_VLOG_AF_RESULT_BLOCKED &&
+                        episodic_block);
     af->armed = 0;
     af->awaiting_result = 0;
     af->episode_result = result;
     af->acquisition_attempt_active = 0;
-    if (!smoothaf_vlog_af_terminal_allows_rearm(result))
+    if (!allows_rearm)
     {
         af->continuous_armed = 0;
         af->automatic_rearm_armed = 0;
@@ -1894,6 +1917,12 @@ static inline void smoothaf_vlog_af_pause_automatic(
     af->wait_for_blur_clear = 1;
     if (af->consecutive_failures >= SMOOTHAF_VLOG_AF_MAX_CONSECUTIVE_FAILURES)
         af->safety_paused = 1;
+}
+
+static inline void smoothaf_vlog_af_pause_automatic(
+    struct smoothaf_vlog_af *af, int result, uint32_t now)
+{
+    smoothaf_vlog_af_pause_automatic_with_block(af, result, 0, now);
 }
 
 static inline void smoothaf_vlog_af_pause_continuous(
