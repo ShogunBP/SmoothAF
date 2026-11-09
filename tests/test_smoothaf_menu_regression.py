@@ -31,8 +31,10 @@ def test_menu_shape_and_lifecycle():
     top_positions = [menu.index('{ .name = "' + name + '"') for name in top_names]
     assert top_positions == sorted(top_positions)
     assert '"STOP"' in menu and menu.index('{ .name = "STOP"') > menu.index('{ .name = "Diagnostics"')
-    assert 'CHOICES("Smart AF", "Classic AF", "Legacy HC", "Adaptive HC", "Normal AF")' in menu
+    assert 'CHOICES("Smart AF", "Classic AF")' in menu
+    assert 'CHOICES("Legacy HC", "Adaptive HC", "Normal AF")' in menu
     assert 'static int smoothaf_controller_selection;' in source
+    assert 'static int smoothaf_controller_root_selection;' in source
     assert 'CHOICES("OFF", "DRY RUN", "ACTIVE", "ACTIVE CONTINUOUS")' in menu
     assert 'static CONFIG_INT("smoothaf.vlog_af_mode"' in source
     assert 'static CONFIG_INT("smoothaf.operation_mode"' in source
@@ -63,7 +65,7 @@ def test_menu_shape_and_lifecycle():
                  '"Medium Step"', '"Fine Step"', '"Far Focus Recovery"',
                  '"Current Block"', '"Last EP Reason"'):
         assert name in smart
-    for name in ('"AF Direction"', '"AF Metric"', '"Vlog Step"', '"AF CMD Limit"',
+    for name in ('"Classic Controller"', '"AF Direction"', '"AF Metric"', '"Vlog Step"', '"AF CMD Limit"',
                  '"Far Focus Recovery"', '"Classic Status"', '"CMDs Used / Left"',
                  '"Current Block"', '"Last EP Reason"'):
         assert name in classic
@@ -180,9 +182,9 @@ def test_menu_shape_and_lifecycle():
 
 def test_controller_translation_and_pending_contract():
     source = SOURCE.read_text(encoding="utf-8")
-    mapping = source.split("static int smoothaf_controller_for_state", 1)[1].split(
+    mapping = (source.split("static int smoothaf_controller_for_state", 1)[1].split(
         "static int smoothaf_controller_from_config", 1
-    )[0]
+    )[0] + (ROOT / "src" / "smoothaf_controller.h").read_text(encoding="utf-8"))
     assert "SMOOTHAF_CONTROLLER_CLASSIC_VLOG" in mapping
     assert "SMOOTHAF_ALGORITHM_CURRENT_VLOG" in mapping
     assert "SMOOTHAF_CONTROLLER_LEGACY_HC" in mapping
@@ -191,16 +193,17 @@ def test_controller_translation_and_pending_contract():
     assert "SMOOTHAF_ALGORITHM_ADAPTIVE_HC" in mapping
     assert "SMOOTHAF_CONTROLLER_NORMAL_AF" in mapping
     assert "SMOOTHAF_ALGORITHM_NORMAL_AF" in mapping
-    reverse = source.split("static int smoothaf_controller_from_config", 1)[1].split(
+    reverse = (source.split("static int smoothaf_controller_from_config", 1)[1].split(
         "static const char *smoothaf_controller_name_for", 1
-    )[0]
+    )[0] + (ROOT / "src" / "smoothaf_controller.h").read_text(encoding="utf-8"))
     assert "SMOOTHAF_CONTROLLER_ADAPTIVE" in reverse
     assert "SMOOTHAF_CONTROLLER_CLASSIC_VLOG" in reverse
     boundary = source.split("static void smoothaf_vlog_algorithm_apply_at_episode_boundary", 1)[1].split(
         "static void smoothaf_vlog_algorithm_start_episode", 1
     )[0]
     assert "smoothaf_adaptive_stages_pending_flag" in boundary
-    assert "smoothaf_vlog_af.armed || smoothaf_vlog_af.awaiting_result" in boundary
+    assert "smoothaf_vlog_af.armed || smoothaf_vlog_af.awaiting_result" in boundary or \
+        "smoothaf_vlog_af.armed || smoothaf_vlog_af.awaiting_result ||" in boundary
     assert "smoothaf_adaptive_stages_active = selected_adaptive" in boundary
     summary = source.split("static void smoothaf_episode_summary_publish", 1)[1].split(
         "static void smoothaf_episode_begin", 1

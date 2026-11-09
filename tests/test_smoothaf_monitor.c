@@ -424,22 +424,22 @@ static void test_movie_recording_policy(void)
           smoothaf_movie_recording_allowed(
               SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, 1, 1, 1, 0, 0),
           "ACTIVE modes permit normal H.264 Movie recording without policy opt-in");
-    CHECK(!smoothaf_movie_recording_allowed(
+    CHECK(smoothaf_movie_recording_allowed(
               SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 0, 0, 0),
-           "ACTIVE remains blocked before H.264 recording starts");
+           "ACTIVE permits Movie standby when REC is the only absent condition");
     CHECK(!smoothaf_movie_recording_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 1, 0) &&
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 0, 1, 0) &&
           !smoothaf_movie_recording_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 0, 1),
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 0, 0, 1),
           "RAW and custom recording remain blocked");
     CHECK(!smoothaf_movie_recording_allowed(
               SMOOTHAF_VLOG_AF_ACTIVE, 1, 0, 1, 0, 0),
           "H.264 recording still requires Movie mode");
     CHECK(!smoothaf_movie_gate_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 0, 0,
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 0, 0, 0,
               0, 1, 0, 0, 0, 0) &&
           !smoothaf_movie_gate_allowed(
-              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 1, 0, 0,
+              SMOOTHAF_VLOG_AF_ACTIVE, 1, 1, 0, 0, 0,
               0, 0, 0, 1, 0, 0),
           "MF, Follow Focus, Rack Focus and stacking remain safety gates");
     CHECK(smoothaf_movie_gate_allowed(
@@ -1754,6 +1754,46 @@ static void test_operation_mode_policy(void)
           "only AUTO permits automatic episode creation");
 }
 
+static void test_automatic_rearm_terminal_policy(void)
+{
+    const int retryable[] = {
+        SMOOTHAF_VLOG_AF_RESULT_NO_IMPROVEMENT,
+        SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT,
+        SMOOTHAF_VLOG_AF_RESULT_WORSE,
+        SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN,
+        SMOOTHAF_VLOG_AF_RESULT_CONVERGED
+    };
+    const int fatal[] = {
+        SMOOTHAF_VLOG_AF_RESULT_TIMEOUT,
+        SMOOTHAF_VLOG_AF_RESULT_FAILED,
+        SMOOTHAF_VLOG_AF_RESULT_BLOCKED,
+        SMOOTHAF_VLOG_AF_RESULT_CANCELLED
+    };
+    struct smoothaf_vlog_af af;
+    size_t i;
+
+    for (i = 0; i < sizeof(retryable) / sizeof(retryable[0]); i++)
+    {
+        smoothaf_vlog_af_init(&af);
+        smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+        smoothaf_vlog_af_start_automatic_episode(
+            &af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+        smoothaf_vlog_af_pause_automatic(&af, retryable[i], 100);
+        CHECK(af.automatic_rearm_armed && af.continuous_armed,
+              "bounded terminal result preserves automatic consent");
+    }
+    for (i = 0; i < sizeof(fatal) / sizeof(fatal[0]); i++)
+    {
+        smoothaf_vlog_af_init(&af);
+        smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+        smoothaf_vlog_af_start_automatic_episode(
+            &af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+        smoothaf_vlog_af_pause_automatic(&af, fatal[i], 100);
+        CHECK(!af.automatic_rearm_armed && !af.continuous_armed,
+              "fatal terminal result revokes automatic consent");
+    }
+}
+
 static void test_failure_policy_does_not_reset_on_valid_sample(void)
 {
     struct smoothaf_vlog_af af;
@@ -1774,6 +1814,29 @@ static void test_failure_policy_does_not_reset_on_valid_sample(void)
     smoothaf_vlog_af_pause_continuous(&af, SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN, 200);
     CHECK(af.consecutive_failures == 3 && af.safety_paused,
           "repeated real failure preserves SAFETY_PAUSED");
+}
+
+static void test_adaptive_no_progress_terminal_at_limit(void)
+{
+    struct smoothaf_vlog_af af;
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+    smoothaf_vlog_af_set_episode_limit(&af, 1);
+    smoothaf_vlog_af_start_automatic_episode(
+        &af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+    af.adaptive_enabled = 1;
+    af.adaptive_budget_snapshot = 1;
+    af.initial_score = 1000;
+    af.best = 1100;
+    af.previous_score = 1100;
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+    smoothaf_vlog_af_record_command(&af, 0);
+    af.awaiting_result = 0;
+    CHECK(smoothaf_vlog_af_record_result(&af, 1100, 120) == 0 &&
+          !af.armed && af.state == SMOOTHAF_VLOG_AF_COMPLETE &&
+          af.episode_result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT,
+          "Adaptive no-progress at the final command is terminal");
 }
 
 static void test_session_command_history_does_not_block_new_episodes(void)
@@ -1895,6 +1958,8 @@ int main(void)
     test_command_budgets_and_deadline();
     test_operation_mode_policy();
     test_failure_policy_does_not_reset_on_valid_sample();
+    test_automatic_rearm_terminal_policy();
+    test_adaptive_no_progress_terminal_at_limit();
     test_session_command_history_does_not_block_new_episodes();
 
     smoothaf_vlog_af_init(&af);

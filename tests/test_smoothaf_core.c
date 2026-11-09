@@ -21,6 +21,7 @@
 #include <string.h>
 #include "../src/smoothaf_core.h"
 #include "../src/smoothaf_algorithm.h"
+#include "../src/smoothaf_controller.h"
 #include "../src/smoothaf_recovery.h"
 #include "../src/smoothaf_diagnostics.h"
 
@@ -33,6 +34,32 @@ static int failures = 0;
             failures++; \
         } \
     } while (0)
+
+static void test_controller_boundary_contract(void)
+{
+    struct smoothaf_controller_boundary boundary = {0};
+
+    smoothaf_controller_boundary_select(
+        &boundary, SMOOTHAF_ALGORITHM_CURRENT_VLOG, 1, 0);
+    CHECK(boundary.active_algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
+          boundary.active_adaptive &&
+          !smoothaf_controller_boundary_pending(&boundary),
+          "idle controller selection applies immediately");
+
+    smoothaf_controller_boundary_select(
+        &boundary, SMOOTHAF_ALGORITHM_NORMAL_AF, 0, 1);
+    CHECK(boundary.active_algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
+          boundary.pending_algorithm == SMOOTHAF_ALGORITHM_NORMAL_AF &&
+          smoothaf_controller_boundary_pending(&boundary),
+          "busy controller selection remains pending");
+
+    smoothaf_controller_boundary_select(
+        &boundary, SMOOTHAF_ALGORITHM_NORMAL_AF, 0, 0);
+    CHECK(boundary.active_algorithm == SMOOTHAF_ALGORITHM_NORMAL_AF &&
+          !boundary.active_adaptive &&
+          !smoothaf_controller_boundary_pending(&boundary),
+          "pending controller selection applies at the safe boundary");
+}
 
 static void test_algorithm_selection_and_recovery(void)
 {
@@ -857,6 +884,7 @@ static void test_adaptive_hill_climb(void)
 
 int main(void)
 {
+    test_controller_boundary_contract();
     test_algorithm_selection_and_recovery();
     test_auto_probe();
     test_uyvy_offsets();

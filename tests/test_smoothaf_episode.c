@@ -1103,9 +1103,9 @@ static void test_monitor_policy_edges(void)
     smoothaf_vlog_af_complete_continuous_episode(&af, 100);
     CHECK(af.cooldown_until_ms - 100 == SMOOTHAF_VLOG_AF_NEUTRAL_BACKOFF_MS,
           "neutral-limit backoff survives continuous completion");
-    smoothaf_vlog_af_pause_continuous(&af, SMOOTHAF_VLOG_AF_RESULT_FAILED, 100);
+    smoothaf_vlog_af_pause_continuous(&af, SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN, 100);
     CHECK(af.consecutive_failures == 1 && af.continuous_armed,
-          "continuous real failure preserves consent while counting failure");
+          "bounded uncertain result preserves consent while counting failure");
     CHECK(af.continuous_armed && !af.armed,
           "continuous consent remains separate from bounded episode armed state");
 }

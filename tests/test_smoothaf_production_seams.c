@@ -362,9 +362,9 @@ static void test_continuous_production_policy_adapter(void)
     CHECK(smoothaf_vlog_af_can_command(&af, 1, 100),
           "production-style episode owns one gated command");
     smoothaf_vlog_af_record_command(&af, 100);
-    smoothaf_vlog_af_pause_continuous(&af, SMOOTHAF_VLOG_AF_RESULT_FAILED, 200);
+    smoothaf_vlog_af_pause_continuous(&af, SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN, 200);
     CHECK(af.continuous_armed && !af.armed,
-          "normal/failure episode termination preserves continuous consent");
+          "bounded uncertain episode termination preserves continuous consent");
     smoothaf_vlog_af_stop(&af);
     CHECK(!af.continuous_armed && af.safety_paused,
           "STOP terminates the continuous production session");

@@ -121,6 +121,7 @@ struct smoothaf_af_overlay_snapshot
     int16_t start_pending;
     int16_t armed;
     int16_t awaiting_result;
+    int16_t automatic_rearm_armed;
     int16_t physical_state;
     int16_t adaptive_enabled;
     int16_t adaptive_lifecycle;
