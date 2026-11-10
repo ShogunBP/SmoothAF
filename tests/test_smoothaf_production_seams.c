@@ -352,6 +352,42 @@ static void test_measure_task_execution(void)
           "missing VRAM publishes a frame error without a lens call");
 }
 
+static void test_auto_recording_boundary_owns_monitor_lifecycle(void)
+{
+    struct smoothaf_movie_recording_state recording;
+    struct smoothaf_monitor monitor;
+    int edge;
+
+    smoothaf_movie_recording_init(&recording);
+    smoothaf_monitor_init(&monitor, SMOOTHAF_MONITOR_METRIC_SAD,
+                          SMOOTHAF_MONITOR_INTERVAL_500);
+
+    edge = smoothaf_movie_recording_observe(
+        &recording, SMOOTHAF_MOVIE_RECORDING_H264, 100);
+    CHECK(edge == 1 && smoothaf_movie_recording_edge_action(
+              edge, SMOOTHAF_MOVIE_RECORDING_H264) ==
+              SMOOTHAF_MOVIE_RECORDING_ACTION_START_AUTO,
+          "production REC-ON admits the automatic monitor start action");
+    smoothaf_monitor_start(&monitor, SMOOTHAF_MONITOR_METRIC_SAD, 100);
+    CHECK(monitor.enabled && monitor.state == SMOOTHAF_MONITOR_MONITORING &&
+          monitor.metrics.next_due_ms == 100,
+          "automatic REC-ON leaves monitoring owned and immediately due");
+
+    edge = smoothaf_movie_recording_observe(
+        &recording, SMOOTHAF_MOVIE_RECORDING_H264, 120);
+    CHECK(edge == 0 && smoothaf_movie_recording_edge_action(
+              edge, SMOOTHAF_MOVIE_RECORDING_H264) ==
+              SMOOTHAF_MOVIE_RECORDING_ACTION_NONE,
+          "steady REC does not retrigger or stop automatic monitoring");
+
+    edge = smoothaf_movie_recording_observe(
+        &recording, SMOOTHAF_MOVIE_RECORDING_NONE, 200);
+    CHECK(edge == 2 && smoothaf_movie_recording_edge_action(
+              edge, SMOOTHAF_MOVIE_RECORDING_NONE) ==
+              SMOOTHAF_MOVIE_RECORDING_ACTION_STOP_AUTO,
+          "production REC-OFF owns the automatic monitor stop action");
+}
+
 static void test_continuous_production_policy_adapter(void)
 {
     struct smoothaf_vlog_af af;
@@ -562,6 +598,7 @@ int main(void)
     test_stage_configuration_and_selection();
     test_measurement_frame_seam();
     test_measure_task_execution();
+    test_auto_recording_boundary_owns_monitor_lifecycle();
     test_continuous_production_policy_adapter();
     test_auto_rearms_after_recoverable_terminal_results();
     test_auto_rearms_after_provisional_exhaustion();

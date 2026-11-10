@@ -265,6 +265,24 @@ static inline int smoothaf_movie_recording_observe(
     return 2;
 }
 
+#define SMOOTHAF_MOVIE_RECORDING_ACTION_NONE       0
+#define SMOOTHAF_MOVIE_RECORDING_ACTION_START_AUTO 1
+#define SMOOTHAF_MOVIE_RECORDING_ACTION_REJECT     2
+#define SMOOTHAF_MOVIE_RECORDING_ACTION_STOP_AUTO  3
+
+/* The recording edge owns one transition only.  In particular, REC-ON starts
+ * AUTO; it must not immediately run the REC-OFF stop path after admission. */
+static inline int smoothaf_movie_recording_edge_action(
+    int edge, int recording_class)
+{
+    if (edge == 1)
+        return recording_class == SMOOTHAF_MOVIE_RECORDING_H264
+             ? SMOOTHAF_MOVIE_RECORDING_ACTION_START_AUTO
+             : SMOOTHAF_MOVIE_RECORDING_ACTION_REJECT;
+    if (edge == 2) return SMOOTHAF_MOVIE_RECORDING_ACTION_STOP_AUTO;
+    return SMOOTHAF_MOVIE_RECORDING_ACTION_NONE;
+}
+
 /* Physical movement in Movie is authorized in LiveView Movie standby or normal
  * H.264 recording. REC is not itself a movement requirement; RAW/custom remain
  * fail-closed and the caller still applies competing-controller exclusions. */

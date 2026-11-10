@@ -2039,19 +2039,19 @@ static void smoothaf_movie_recording_transition(int recording_class, uint32_t no
     {
         smoothaf_log_event_extended(SMOOTHAF_LOG_RECORDING, 1,
                                     recording_class, 0, 0, 0);
-        if (recording_class == SMOOTHAF_MOVIE_RECORDING_H264)
+        if (smoothaf_movie_recording_edge_action(edge, recording_class) ==
+            SMOOTHAF_MOVIE_RECORDING_ACTION_START_AUTO)
         {
             smoothaf_movie_attempt_origin = SMOOTHAF_MOVIE_REJECT_SOURCE_REC_EDGE;
             smoothaf_movie_start_automatic();
         }
-        else
+        else if (smoothaf_movie_recording_edge_action(edge, recording_class) ==
+                 SMOOTHAF_MOVIE_RECORDING_ACTION_REJECT)
         {
             smoothaf_movie_attempt_origin = SMOOTHAF_MOVIE_REJECT_SOURCE_REC_EDGE;
             smoothaf_movie_reject_publish(
                 smoothaf_movie_attempt_origin, SMOOTHAF_MOVIE_REJECT_REASON_GATE);
         }
-        if (smoothaf_movie_automatic_session)
-            smoothaf_request_episode_stop();
     }
     else if (edge == 2)
     {
@@ -2060,7 +2060,9 @@ static void smoothaf_movie_recording_transition(int recording_class, uint32_t no
                                     (int)(now - smoothaf_movie_recording.started_ms),
                                     (int)smoothaf_movie_recording.samples,
                                     (int)smoothaf_movie_recording.valid);
-        smoothaf_movie_stop_automatic();
+        if (smoothaf_movie_recording_edge_action(edge, recording_class) ==
+            SMOOTHAF_MOVIE_RECORDING_ACTION_STOP_AUTO)
+            smoothaf_movie_stop_automatic();
     }
 }
 

@@ -523,6 +523,16 @@ static void test_movie_recording_policy(void)
               !recording.active && recording.ended_ms == 200 &&
               recording.samples == 3 && recording.valid == 2,
               "recording end edge preserves RAM counters");
+        CHECK(smoothaf_movie_recording_edge_action(
+                  1, SMOOTHAF_MOVIE_RECORDING_H264) ==
+                  SMOOTHAF_MOVIE_RECORDING_ACTION_START_AUTO &&
+              smoothaf_movie_recording_edge_action(
+                  1, SMOOTHAF_MOVIE_RECORDING_CUSTOM) ==
+                  SMOOTHAF_MOVIE_RECORDING_ACTION_REJECT &&
+              smoothaf_movie_recording_edge_action(
+                  2, SMOOTHAF_MOVIE_RECORDING_NONE) ==
+                  SMOOTHAF_MOVIE_RECORDING_ACTION_STOP_AUTO,
+              "recording edge maps REC-ON and REC-OFF to one production action");
     }
 }
 
