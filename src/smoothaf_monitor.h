@@ -1976,6 +1976,24 @@ static inline int smoothaf_vlog_af_can_command(
            SMOOTHAF_VLOG_AF_BLOCK_NONE;
 }
 
+/* LIMIT/HOLD precedence is deliberately local to passive Classic HOLD.  This
+ * helper never authorizes a physical command: it only says that the shared
+ * monitor may reach the controller so it can request the stationary action. */
+static inline int smoothaf_vlog_af_passive_after_limit_allowed(
+    const struct smoothaf_vlog_af *af, int mode, int enabled, uint32_t now)
+{
+    int block;
+    if (mode == SMOOTHAF_VLOG_AF_DRY_RUN ||
+        af->mode == SMOOTHAF_VLOG_AF_DRY_RUN)
+        return 0;
+    block = smoothaf_vlog_af_command_block_reason_for(af, mode, enabled, now);
+    return block == SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT &&
+           smoothaf_vlog_af_classic_hold_active(af) &&
+           (af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CANDIDATE ||
+            af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED ||
+            af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_REACQUIRE);
+}
+
 static inline uint32_t smoothaf_vlog_af_commands_available(
     const struct smoothaf_vlog_af *af)
 {

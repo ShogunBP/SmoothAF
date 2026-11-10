@@ -39,11 +39,13 @@ int main(void)
              unsigned_payload) ||
         emit(&buf, 6u, SMOOTHAF_PERSIST_LOG_OBS_SNAPSHOT_V1, 9u,
              (const int32_t[]){0x00010301, 0x00001000, -1, -1, -1, -1}) ||
-        emit(&buf, 7u, 99u, 10u, signed_payload))
+        emit(&buf, 7u, SMOOTHAF_PERSIST_LOG_C34_CONTROLLER_V1, 10u,
+              unsigned_payload) ||
+         emit(&buf, 8u, 99u, 11u, signed_payload))
         return 1;
 
     count = smoothaf_persist_log_consume_batch(&buf, &batch);
-    if (count != 9u || batch.count != 9u)
+    if (count != 10u || batch.count != 10u)
         return 2;
     for (uint32_t i = 0; i < batch.count; ++i)
         puts(batch.lines[i]);

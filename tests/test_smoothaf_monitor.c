@@ -1,9 +1,44 @@
 #include <stdio.h>
 #include <string.h>
 #include "../src/smoothaf_monitor.h"
+#include "../src/smoothaf_episode.h"
 
 static int failures;
 #define CHECK(c, m) do { if (!(c)) { printf("FAIL: %s\n", m); failures++; } } while (0)
+
+static void test_passive_classic_after_limit_is_not_physical_authorization(void)
+{
+    struct smoothaf_vlog_af af;
+
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_new_episode(&af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000);
+    smoothaf_vlog_af_set_episode_limit(&af, 8);
+    smoothaf_episode_configure_adaptive(&af, 0, 1, 1, 0, 3, 3, 2, 3, 8);
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+    af.commands = 8;
+    af.classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_CANDIDATE;
+
+    CHECK(!smoothaf_vlog_af_passive_after_limit_allowed(
+              &af, SMOOTHAF_VLOG_AF_DRY_RUN, 1, 1000),
+          "DRY RUN never uses the passive-after-LIMIT exception");
+    CHECK(smoothaf_vlog_af_command_block_reason(&af, 1, 1000) ==
+              SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT,
+          "physical command gate remains EPISODE_LIMIT at the budget");
+    CHECK(smoothaf_vlog_af_passive_after_limit_allowed(
+              &af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000),
+          "Classic CANDIDATE reaches the passive controller seam after LIMIT");
+    CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_AUTO,
+                                        3, 3, 0, 0) == 2 && af.commands == 8,
+          "passive controller decision does not consume a command budget");
+
+    af.adaptive_enabled = 1;
+    af.classic_hold_enabled = 0;
+    af.adaptive_lifecycle = SMOOTHAF_ADAPTIVE_CANDIDATE;
+    CHECK(!smoothaf_vlog_af_passive_after_limit_allowed(
+              &af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 1000),
+          "Adaptive never uses the Classic passive-after-LIMIT exception");
+}
 
 static void test_monitor_task_state_tracks_lifecycle(void)
 {
@@ -2082,6 +2117,7 @@ int main(void)
     int to;
     struct smoothaf_vlog_af af;
 
+    test_passive_classic_after_limit_is_not_physical_authorization();
     test_monitor_task_state_tracks_lifecycle();
     test_vlog_af_lifecycle();
     test_movie_recording_policy();

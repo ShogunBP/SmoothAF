@@ -718,6 +718,26 @@ static void test_d1_unsigned_round_trip(void) {
     PASS();
 }
 
+static void test_control_state_v1_contract(void) {
+    TEST("control_state_v1_contract");
+    struct smoothaf_persist_log_buffer buf;
+    struct smoothaf_persist_log_batch batch;
+    reset_logger(&buf);
+    enable_logger(&buf);
+    ASSERT_TRUE(smoothaf_persist_log_c34_controller_v1(
+                    &buf, 5000u, 12u, SMOOTHAF_PERSIST_LOG_C34_PACK(1u, SMOOTHAF_PERSIST_LOG_C34_KIND_GATE,
+                                             SMOOTHAF_PERSIST_LOG_C34_LANE_CONTROLLER, 7u),
+                    0x80000000u,
+                    0x7fffffffu, 0xffffffffu, 0x80000001u, 42u),
+                "CONTROL_STATE_V1 event accepted");
+    ASSERT_EQ(smoothaf_persist_log_consume_batch(&buf, &batch), 1u,
+              "CONTROL_STATE_V1 event consumed");
+    ASSERT_STREQ(batch.lines[0],
+                 "5000	CONTROL_STATE_V1	12	17105927	2147483648	2147483647	4294967295	2147483649	42",
+                 "CONTROL_STATE_V1 words serialize as uint32");
+    PASS();
+}
+
 static void test_movie_gate_reject_contract(void) {
     TEST("movie_gate_reject_contract");
     struct smoothaf_persist_log_buffer buf;
@@ -1405,6 +1425,7 @@ int main(void) {
     test_timestamp_wrap_around();
     test_logging_off_no_interference();
     test_specific_events();
+    test_control_state_v1_contract();
     test_movie_gate_reject_contract();
     test_adaptive_v1_contract();
     test_semantic_result_values();

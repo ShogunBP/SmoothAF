@@ -82,11 +82,12 @@ _EVENT_NAMES = {
     23: "MOVIE_GATE_REJECT",
     24: "OBS_SNAPSHOT_V1",
     25: "ADAPTIVE_V1",
+    26: "CONTROL_STATE_V1",
 }
 _NAME_TO_EVENT = {name: event for event, name in _EVENT_NAMES.items()}
 # This mirrors format_record() in smoothaf_logger.c.  All other events use
 # append_signed_decimal for their payload slots.
-_UNSIGNED_ALL = {20, 21, 22, 23}
+_UNSIGNED_ALL = {20, 21, 22, 23, 26}
 _UNSIGNED_PREFIX_3 = {18}
 _UNSIGNED_SLOT_0 = {19}
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_]+$")

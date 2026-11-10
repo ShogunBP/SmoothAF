@@ -435,6 +435,23 @@ bool smoothaf_persist_log_adaptive_v1(
                                        episode_id, payload);
 }
 
+bool smoothaf_persist_log_c34_controller_v1(
+                               struct smoothaf_persist_log_buffer *buf, uint32_t ts,
+                               uint16_t episode_id, uint32_t kind_lane_flags,
+                               uint32_t runtime_state, uint32_t transition,
+                               uint32_t decision_gate, uint32_t origin,
+                               uint32_t detail)
+{
+    int32_t payload[SMOOTHAF_LOG_MAX_PAYLOAD] = {
+        (int32_t)kind_lane_flags, (int32_t)runtime_state,
+        (int32_t)transition, (int32_t)decision_gate,
+        (int32_t)origin, (int32_t)detail
+    };
+    return smoothaf_persist_log_record(buf, ts,
+                                       SMOOTHAF_PERSIST_LOG_C34_CONTROLLER_V1,
+                                       episode_id, payload);
+}
+
 bool smoothaf_persist_log_movie_gate_reject(
                               struct smoothaf_persist_log_buffer *buf, uint32_t ts,
                               uint8_t origin, uint8_t reason, uint32_t gates,
@@ -556,6 +573,7 @@ static const char *event_name(uint16_t type) {
         case SMOOTHAF_PERSIST_LOG_MOVIE_GATE_REJECT: return "MOVIE_GATE_REJECT";
         case SMOOTHAF_PERSIST_LOG_OBS_SNAPSHOT_V1: return "OBS_SNAPSHOT_V1";
         case SMOOTHAF_PERSIST_LOG_ADAPTIVE_V1: return "ADAPTIVE_V1";
+        case SMOOTHAF_PERSIST_LOG_C34_CONTROLLER_V1: return "CONTROL_STATE_V1";
         default:                            return "UNKNOWN";
     }
 }
@@ -629,7 +647,8 @@ static int format_record(const struct smoothaf_persist_log_record *rec, char *ou
             rec->event_type == SMOOTHAF_PERSIST_LOG_D1_CONTEXT ||
             rec->event_type == SMOOTHAF_PERSIST_LOG_D1_CONTEXT_AUX ||
             rec->event_type == SMOOTHAF_PERSIST_LOG_MOVIE_GATE_REJECT ||
-            (rec->event_type == SMOOTHAF_PERSIST_LOG_D1_SAMPLE && i == 0) ||
+             rec->event_type == SMOOTHAF_PERSIST_LOG_C34_CONTROLLER_V1 ||
+             (rec->event_type == SMOOTHAF_PERSIST_LOG_D1_SAMPLE && i == 0) ||
             rec->event_type == SMOOTHAF_PERSIST_LOG_D1_SERIES_END)
         {
             if (append_unsigned_decimal(out, maxlen, &len,

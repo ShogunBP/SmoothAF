@@ -111,6 +111,10 @@ typedef enum smoothaf_persist_log_event_type {
     /* B2-O8.1 Adaptive Stages lifecycle.  Additive and fixed-width; older
      * TSV consumers may ignore this event type safely. */
     SMOOTHAF_PERSIST_LOG_ADAPTIVE_V1       = 25,  /* lifecycle/stage/budget */
+
+    /* B2-C3.4 controller/lifecycle diagnostic transitions.  Additive; the
+     * fixed record ABI and all historical payload contracts remain unchanged. */
+    SMOOTHAF_PERSIST_LOG_C34_CONTROLLER_V1 = 26,
 } smoothaf_persist_log_event_type_e;
 
 /* MOVIE_GATE_REJECT payload contract (schema version 1).
@@ -429,6 +433,39 @@ bool smoothaf_persist_log_movie_gate_reject(
                               uint32_t exclusions, uint32_t compact_state,
                               uint32_t no_episode_cancellations,
                               uint32_t suppressed_occurrences);
+
+/* B2-C3.4 CONTROL_STATE_V1. The six payload words are serialized through the
+ * historical signed int32 ABI but are bit-packed uint32_t values. Word 0 is
+ * schema/kind/lane/flags; words 1..5 are runtime, transition, gate, origin,
+ * and detail. Consumers must decode every word as uint32_t. */
+#define SMOOTHAF_PERSIST_LOG_C34_SCHEMA_VERSION 1u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_SNAPSHOT 0u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_MONITOR_EDGE 1u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_CONTROLLER_EDGE 2u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_LIFECYCLE_EDGE 3u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_DECISION 4u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_GATE 5u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_STOP 6u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_REC 7u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_MONITOR 1u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_ADAPTIVE 2u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_CLASSIC_HOLD 3u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_CONTROLLER 4u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_OPERATION_MODE 5u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_RECORDING 6u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_SESSION 7u
+#define SMOOTHAF_PERSIST_LOG_C34_PACK(schema, kind, lane, flags) \
+    ((((uint32_t)(schema) & 0xffu) << 24) | \
+     (((uint32_t)(kind) & 0xffu) << 16) | \
+     (((uint32_t)(lane) & 0xffu) << 8) | \
+     ((uint32_t)(flags) & 0xffu))
+
+bool smoothaf_persist_log_c34_controller_v1(
+                               struct smoothaf_persist_log_buffer *buf, uint32_t ts,
+                               uint16_t episode_id, uint32_t kind_lane_flags,
+                               uint32_t runtime_state, uint32_t transition,
+                               uint32_t decision_gate, uint32_t origin,
+                               uint32_t detail);
 
 /* Consumer: extract available records as formatted lines (up to batch limit)
  * Returns number of records consumed. Non-blocking. */

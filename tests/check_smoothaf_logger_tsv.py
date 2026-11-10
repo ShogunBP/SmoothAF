@@ -22,8 +22,8 @@ def main() -> int:
     result = MODULE.parse_tsv(data)
     if result.errors:
         raise AssertionError(f"C formatter output was rejected: {result.errors}")
-    if len(result.records) != 9:
-        raise AssertionError(f"expected 9 C records, got {len(result.records)}")
+    if len(result.records) != 10:
+        raise AssertionError(f"expected 10 C records, got {len(result.records)}")
 
     expected = [
         ("MEASUREMENT", 7, (-2147483648, -1, 0, 1, 2147483647, -7)),
@@ -39,7 +39,9 @@ def main() -> int:
         ("MOVIE_GATE_REJECT", 0, (4294967295, 4294967294, 4294967293,
                                    4294967292, 4294967291, 4294967290)),
         ("OBS_SNAPSHOT_V1", 9, (0x00010301, 0x1000, -1, -1, -1, -1)),
-        ("UNKNOWN", 10, (-2147483648, -1, 0, 1, 2147483647, -7)),
+        ("CONTROL_STATE_V1", 10, (4294967295, 4294967294, 4294967293,
+                                   4294967292, 4294967291, 4294967290)),
+        ("UNKNOWN", 11, (-2147483648, -1, 0, 1, 2147483647, -7)),
     ]
     for record, (event, episode, payload) in zip(result.records, expected):
         if (record.event_name, record.episode_id, record.payload) != (

@@ -48,6 +48,17 @@ class B2O33ETsvTests(unittest.TestCase):
             self.line(100, "OBS_SNAPSHOT_V1", 3, after)
         )
 
+    def test_control_state_v1_accepts_unsigned_payload_words(self):
+        data = self.line(10, "CONTROL_STATE_V1", 4,
+                         (0x01050702, 0x80000000, 0xffffffff,
+                          0x80000001, 0, 42))
+        result = MODULE.parse_tsv(data)
+        self.assertEqual(result.errors, ())
+        self.assertEqual(result.records[0].event_type, 26)
+        self.assertEqual(result.records[0].payload,
+                         (0x01050702, 0x80000000, 0xffffffff,
+                          0x80000001, 0, 42))
+
     def test_schema_is_nine_ascii_tsv_fields_and_sequence_is_absent(self):
         data = self.line(10, "SESSION_START", 0, (0, 100, 4, 0, 0, 0))
         result = MODULE.parse_tsv(data)

@@ -49,6 +49,7 @@ struct episode_sim
     int subject_motion;
     int cancelled;
     int budget_override;
+    int passive_measurements;
     struct sim_trace trace[SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS];
     int trace_count;
 };
@@ -178,6 +179,19 @@ static int sim_run_controller(struct episode_sim *sim)
                 sim->af.episode_result = SMOOTHAF_VLOG_AF_RESULT_IMPROVED;
                 sim->af.state = SMOOTHAF_VLOG_AF_PROBING;
             }
+            else if (smoothaf_vlog_af_classic_hold_active(&sim->af) &&
+                     sim->af.classic_hold_lifecycle !=
+                         SMOOTHAF_CLASSIC_HOLD_SEARCHING)
+            {
+                sim->passive_measurements++;
+                if (smoothaf_vlog_af_classic_hold_observe(
+                        &sim->af, score, 1, 1, 1))
+                {
+                    sim_finish(sim, SMOOTHAF_VLOG_AF_RESULT_CONVERGED);
+                    break;
+                }
+                sim->af.state = SMOOTHAF_VLOG_AF_PROBING;
+            }
             else
             {
                 action = smoothaf_episode_on_score(&sim->af, score);
@@ -201,14 +215,22 @@ static int sim_run_controller(struct episode_sim *sim)
         }
         if (!sim->budget_override &&
             smoothaf_vlog_af_command_block_reason(&sim->af, 1, sim->now) !=
-            SMOOTHAF_VLOG_AF_BLOCK_NONE)
+            SMOOTHAF_VLOG_AF_BLOCK_NONE &&
+            !smoothaf_vlog_af_passive_after_limit_allowed(
+                &sim->af, SMOOTHAF_VLOG_AF_ACTIVE, 1, sim->now))
         {
             sim_finish(sim, SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT);
             break;
         }
-        if (!smoothaf_episode_next_command(&sim->af,
-                                           sim->direction_setting, 1, 1,
-                                           &direction, &step))
+        action = smoothaf_episode_next_command(&sim->af,
+                                               sim->direction_setting, 1, 1,
+                                               &direction, &step);
+        if (action == 2)
+        {
+            smoothaf_vlog_af_record_measure(&sim->af, sim->now);
+            continue;
+        }
+        if (!action)
         {
             int result = smoothaf_vlog_af_controller_result(
                 sim->af.controller_action, 1, 1);
@@ -1100,6 +1122,46 @@ static void test_lighting_motion_and_dry_run_edges(void)
           "dry-run host policy never changes the logical lens position");
 }
 
+static void test_classic_passive_limit_precedence_shared_seam(void)
+{
+    struct episode_sim sim;
+
+    memset(&sim, 0, sizeof(sim));
+    smoothaf_vlog_af_init(&sim.af);
+    smoothaf_vlog_af_set_algorithm(&sim.af, SMOOTHAF_ALGORITHM_CURRENT_VLOG);
+    smoothaf_vlog_af_set_episode_limit(&sim.af, 8);
+    smoothaf_vlog_af_new_episode(&sim.af, SMOOTHAF_VLOG_AF_ACTIVE, 1, 900);
+    smoothaf_episode_configure_adaptive(&sim.af, 0, 1, 1, 1,
+                                        3, 2, 1, 3, 8);
+    sim.position = 0;
+    sim.target = 0;
+    sim.now = 100;
+    sim.af.state = SMOOTHAF_VLOG_AF_PROBING;
+    sim.af.commands = 8;
+    sim.af.best = 1000;
+    sim.af.initial_score = 900;
+    sim.af.classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_CANDIDATE;
+    sim.af.classic_hold_candidate_score = 1000;
+
+    CHECK(smoothaf_vlog_af_command_block_reason(&sim.af, 1, sim.now) ==
+              SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT,
+          "RED guard: the physical command gate remains LIMIT at the budget");
+    CHECK(smoothaf_vlog_af_passive_after_limit_allowed(
+              &sim.af, SMOOTHAF_VLOG_AF_ACTIVE, 1, sim.now),
+          "GREEN seam: only Classic HOLD can reach passive control after LIMIT");
+    {
+        int result = sim_run_controller(&sim);
+        CHECK(result == SMOOTHAF_VLOG_AF_RESULT_CONVERGED,
+              "shared seam reaches confirmed Classic HOLD result");
+        CHECK(sim.passive_measurements >= 2,
+              "shared seam performs two passive confirmations");
+        CHECK(sim.lens_calls == 0,
+              "shared seam performs zero physical lens calls");
+        CHECK(sim.af.commands == 8,
+              "shared seam preserves the exhausted command count");
+    }
+}
+
 static void test_session_budget_is_episode_scoped(void)
 {
     struct episode_sim sim;
@@ -1193,6 +1255,7 @@ int main(void)
     test_fixed_deadline_and_limits();
     test_recovery_with_physical_trace();
     test_lighting_motion_and_dry_run_edges();
+    test_classic_passive_limit_precedence_shared_seam();
     test_session_budget_is_episode_scoped();
     test_monitor_policy_edges();
     if (failures) {
