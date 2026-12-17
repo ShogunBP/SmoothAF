@@ -29,10 +29,11 @@ static inline void smoothaf_episode_controller_init(
     else if (algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC)
     {
         smoothaf_adaptive_policy_default(&policy);
-        policy.min_step = step;
+        policy.continuous = af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS;
+        policy.min_step = policy.continuous && step == 3 ? 2 : step;
         policy.initial_step = step;
         policy.max_step = step;
-        policy.max_commands = SMOOTHAF_VLOG_AF_MAX_COMMANDS;
+        policy.max_commands = (int)smoothaf_vlog_af_algorithm_command_limit(af);
         smoothaf_adaptive_hc_init(&af->adaptive_controller, &policy,
                                   af->initial_score, af->direction);
         af->controller_action = smoothaf_adaptive_hc_begin(
@@ -74,9 +75,45 @@ static inline void smoothaf_episode_finish_auto_probe(
 static inline int smoothaf_episode_on_auto_score(
     struct smoothaf_vlog_af *af, int score)
 {
+    int phase = af->auto_probe_phase;
     int result = smoothaf_vlog_af_auto_on_score(af, score);
+    /* The first useful probe is already on the uphill path. Seed the HC
+     * from its actual episode coordinate, without replaying the move or
+     * charging it to both budgets. On a flat pair, extend the second side. */
+    if (af->fast_tracking && af->auto_probe_lighting_valid &&
+        (phase == SMOOTHAF_VLOG_AUTO_FIRST_MOVE ||
+         phase == SMOOTHAF_VLOG_AUTO_OPPOSITE_MOVE))
+    {
+        int db = smoothaf_deadband(af->initial_score);
+        int uphill = score > af->initial_score + db;
+        int flat_pair = phase == SMOOTHAF_VLOG_AUTO_OPPOSITE_MOVE &&
+                        smoothaf_abs(af->auto_probe_first_delta) <= db &&
+                        smoothaf_abs(af->auto_probe_opposite_delta) <= db &&
+                        smoothaf_vlog_af_algorithm_command_limit(af) >= 5;
+        if (uphill || flat_pair)
+        {
+            struct smoothaf_adaptive_hc *hc = &af->adaptive_controller;
+            af->auto_probe_phase = SMOOTHAF_VLOG_AUTO_DONE;
+            af->auto_probe_done = 1;
+            af->auto_probe_selected_direction = uphill ? af->direction : 0;
+            af->auto_probe_result = !uphill ? SMOOTHAF_AUTO_UNCERTAIN :
+                (phase == SMOOTHAF_VLOG_AUTO_FIRST_MOVE ?
+                 SMOOTHAF_AUTO_FIRST_IMPROVED : SMOOTHAF_AUTO_OPPOSITE_IMPROVED);
+            smoothaf_episode_controller_init(af, af->command_step);
+            hc->pos = af->current_position;
+            /* The controller includes the seed in its excursion length.
+             * Public algorithm_commands still counts only subsequent moves. */
+            hc->commands = 1;
+            hc->policy.max_commands++;
+            af->controller_action = smoothaf_adaptive_hc_on_score(hc, score);
+            return 0;
+        }
+    }
     if (af->auto_probe_done)
+    {
+        af->initial_score = score;
         smoothaf_episode_finish_auto_probe(af);
+    }
     return result;
 }
 
@@ -252,6 +289,37 @@ static inline int smoothaf_episode_on_score(
         return af->controller_action == SMOOTHAF_NORMAL_STEP;
     }
     return 1;
+}
+
+/* A local maximum can already be under the ROI at startup. Both sides must
+ * be significantly worse and the return must reproduce the initial score. */
+static inline int smoothaf_episode_origin_peak(const struct smoothaf_vlog_af *af)
+{
+    int db = smoothaf_auto_deadband(af->baseline);
+    return af->algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC &&
+           af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
+           af->auto_probe_enabled && af->auto_probe_done &&
+           af->auto_probe_lighting_valid && af->current_position == 0 &&
+           af->auto_probe_first_delta < -db && af->auto_probe_opposite_delta < -db &&
+           af->initial_score >= af->baseline - db &&
+           af->initial_score <= af->baseline + db;
+}
+
+static inline void smoothaf_episode_finish_search(struct smoothaf_vlog_af *af,
+                                                  int result, uint32_t now)
+{
+    af->episode_result = result;
+    if (result == SMOOTHAF_VLOG_AF_RESULT_CONVERGED)
+        smoothaf_vlog_af_note_confirmed_success(af);
+    else
+        smoothaf_vlog_af_note_neutral_limit(af);
+    if (af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed)
+        smoothaf_vlog_af_complete_continuous_episode(af, now);
+    else
+    {
+        af->armed = af->awaiting_result = 0;
+        af->state = SMOOTHAF_VLOG_AF_COMPLETE;
+    }
 }
 
 #endif

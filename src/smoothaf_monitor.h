@@ -167,6 +167,10 @@ static inline const char *smoothaf_vlog_af_block_name(int reason)
 }
 
 #define SMOOTHAF_VLOG_AF_SETTLE_MS      120
+/* Experimental time guard, not a frame counter. Allow one nominal 24p
+ * frame after a synchronous drive, then recheck an ambiguous reading. */
+#define SMOOTHAF_TRACKING_SAMPLE_MS      50u
+#define SMOOTHAF_TRACKING_COMMANDS       6
 #define SMOOTHAF_VLOG_AF_BLUR_RECHECK_MS 500
 
 #define SMOOTHAF_MOVIE_RECORDING_NONE   0
@@ -379,6 +383,7 @@ struct smoothaf_vlog_af
 {
     int mode;
     int algorithm;
+    int fast_tracking;
     int controller_initialized;
     int controller_step;
     int command_step;
@@ -465,6 +470,7 @@ struct smoothaf_vlog_af
     uint32_t last_result_ms;
     uint32_t last_lens_start_ms;
     uint32_t last_lens_end_ms;
+    uint32_t last_feedback_ms;
     uint32_t last_settle_start_ms;
     uint32_t last_sample_ms;
     struct smoothaf_recovery recovery;
@@ -751,7 +757,7 @@ static inline void smoothaf_vlog_af_note_acquisition_failure(
 {
     uint32_t retry_at = now + SMOOTHAF_VLOG_AF_ACQUIRE_BACKOFF_MS;
     af->acquisition_attempt_active = 0;
-    if (af->cooldown_until_ms < retry_at) af->cooldown_until_ms = retry_at;
+    if (!af->cooldown_next_episode || (int32_t)(retry_at - af->cooldown_until_ms) > 0) af->cooldown_until_ms = retry_at;
     af->cooldown_next_episode = 1;
     af->wait_for_blur_clear = 1;
 }
@@ -793,8 +799,8 @@ static inline int smoothaf_vlog_af_next_episode_block_reason_for(
         if (smoothaf_vlog_af_acquisition_exhausted(
                 af, reference_state, reference_epoch))
             return SMOOTHAF_VLOG_AF_NEXT_BLOCK_ACQUIRE_EXHAUSTED;
-        if (af->acquisition_epoch == reference_epoch)
-            return SMOOTHAF_VLOG_AF_NEXT_BLOCK_ACQUIRE_LIMIT;
+        if (monitor_state != SMOOTHAF_MONITOR_STABLE)
+            return SMOOTHAF_VLOG_AF_NEXT_BLOCK_MONITOR;
     }
     else if (reference_state != SMOOTHAF_MONITOR_REF_VALID)
         return SMOOTHAF_VLOG_AF_NEXT_BLOCK_REFERENCE;
@@ -896,6 +902,11 @@ struct smoothaf_monitor
     int smoothed;
     int possible_blur;
     int blur_bad_count;
+    int tracking_drop_count;
+    int exhausted_score;
+    int scene_change_count;
+    int quiet_score;
+    int quiet_epoch;
     int recovery_count;
     int lighting_count;
     int have_reference;
@@ -912,6 +923,7 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
 {
     af->mode = SMOOTHAF_VLOG_AF_OFF;
     af->algorithm = SMOOTHAF_ALGORITHM_CURRENT_VLOG;
+    af->fast_tracking = 0;
     af->controller_initialized = 0;
     af->controller_step = 1;
     af->command_step = 1;
@@ -990,6 +1002,7 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->last_result_ms = 0;
     af->last_lens_start_ms = 0;
     af->last_lens_end_ms = 0;
+    af->last_feedback_ms = 0;
     af->last_settle_start_ms = 0;
     af->last_sample_ms = 0;
     smoothaf_recovery_init(&af->recovery);
@@ -1061,9 +1074,11 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->recovery_origin_position = 0;
     af->dry_run_requests = 0;
     af->episode_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
+    af->fast_tracking = 0;
     af->controller_initialized = 0;
     af->controller_action = 0;
     af->controller_pending = 0;
+    af->controller_measure_only = 0;
     af->controller_step = 1;
     af->command_step = 1;
     af->auto_probe_done = 0;
@@ -1105,6 +1120,7 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->last_result_ms = 0;
     af->last_lens_start_ms = 0;
     af->last_lens_end_ms = 0;
+    af->last_feedback_ms = 0;
     af->last_settle_start_ms = 0;
     af->last_sample_ms = 0;
     smoothaf_recovery_init(&af->recovery);
@@ -1202,15 +1218,16 @@ static inline void smoothaf_vlog_af_start_continuous_episode(
 static inline void smoothaf_vlog_af_complete_continuous_episode(
     struct smoothaf_vlog_af *af, uint32_t now)
 {
-    uint32_t cooldown = SMOOTHAF_VLOG_AF_COOLDOWN_MS;
+    int locked = af->fast_tracking && af->episode_result == SMOOTHAF_VLOG_AF_RESULT_CONVERGED;
+    uint32_t cooldown = locked ? 100u : SMOOTHAF_VLOG_AF_COOLDOWN_MS;
     af->armed = 0;
     af->awaiting_result = 0;
     af->state = SMOOTHAF_VLOG_AF_COMPLETE;
     if (af->neutral_limit_streak >= SMOOTHAF_VLOG_AF_MAX_NEUTRAL_LIMIT_STREAK)
         cooldown = SMOOTHAF_VLOG_AF_NEUTRAL_BACKOFF_MS;
-    if (af->cooldown_until_ms < now + cooldown)
+    if (!af->cooldown_next_episode || (int32_t)(now + cooldown - af->cooldown_until_ms) > 0)
         af->cooldown_until_ms = now + cooldown;
-    af->blur_recheck_until_ms = now + SMOOTHAF_VLOG_AF_BLUR_RECHECK_MS;
+    af->blur_recheck_until_ms = now + (locked ? 100u : SMOOTHAF_VLOG_AF_BLUR_RECHECK_MS);
     af->cooldown_next_episode = 1;
     af->wait_for_blur_clear = 1;
     if (af->episodes_completed != UINT32_MAX) af->episodes_completed++;
@@ -1259,6 +1276,28 @@ static inline void smoothaf_vlog_af_begin_deadline(
     }
 }
 
+static inline uint32_t smoothaf_result_delay_ms(const struct smoothaf_vlog_af *af)
+{
+    return af->fast_tracking ? SMOOTHAF_TRACKING_SAMPLE_MS : SMOOTHAF_VLOG_AF_SETTLE_MS;
+}
+
+/* A repeated score can be a stale frame. Retry once, without updating
+ * either the reference or the controller, and keep the original deadline. */
+static inline int smoothaf_retry_flat_sample(struct smoothaf_vlog_af *af,
+                                             int score, uint32_t now)
+{
+    if (!af->fast_tracking || !af->armed || !af->awaiting_result ||
+        (int32_t)(now - af->settle_until_ms) < 0 ||
+        af->controller_measure_only ||
+        now - af->last_command_ms >= 2 * SMOOTHAF_TRACKING_SAMPLE_MS ||
+        smoothaf_abs(score - af->previous_score) > smoothaf_deadband(af->previous_score))
+        return 0;
+    af->settle_until_ms = af->last_command_ms + 2 * SMOOTHAF_TRACKING_SAMPLE_MS;
+    if (af->wait_ms <= UINT32_MAX - SMOOTHAF_TRACKING_SAMPLE_MS)
+        af->wait_ms += SMOOTHAF_TRACKING_SAMPLE_MS;
+    return 1;
+}
+
 static inline void smoothaf_vlog_af_record_command(
     struct smoothaf_vlog_af *af, uint32_t now)
 {
@@ -1271,10 +1310,11 @@ static inline void smoothaf_vlog_af_record_command(
         af->algorithm_commands != UINT32_MAX)
         af->algorithm_commands++;
     af->awaiting_result = 1;
-    if (af->wait_ms <= UINT32_MAX - SMOOTHAF_VLOG_AF_SETTLE_MS)
-        af->wait_ms += SMOOTHAF_VLOG_AF_SETTLE_MS;
+    uint32_t delay = smoothaf_result_delay_ms(af);
+    if (af->wait_ms <= UINT32_MAX - delay)
+        af->wait_ms += delay;
     af->state = SMOOTHAF_VLOG_AF_SETTLING;
-    af->settle_until_ms = now + SMOOTHAF_VLOG_AF_SETTLE_MS;
+    af->settle_until_ms = now + delay;
     af->last_settle_start_ms = now;
     af->last_direction = af->direction;
 }
@@ -1383,7 +1423,7 @@ static inline void smoothaf_vlog_af_pause_continuous(
     }
     if (af->consecutive_failures != INT32_MAX) af->consecutive_failures++;
     af->state = SMOOTHAF_VLOG_AF_ERROR;
-    if (af->cooldown_until_ms < now + SMOOTHAF_VLOG_AF_COOLDOWN_MS)
+    if (!af->cooldown_next_episode || (int32_t)(now + SMOOTHAF_VLOG_AF_COOLDOWN_MS - af->cooldown_until_ms) > 0)
         af->cooldown_until_ms = now + SMOOTHAF_VLOG_AF_COOLDOWN_MS;
     af->cooldown_next_episode = 1;
     af->wait_for_blur_clear = 1;
@@ -1624,6 +1664,10 @@ static inline void smoothaf_monitor_init(struct smoothaf_monitor *m, int metric,
     m->reference = 0;
     m->reference_mean = 0;
     m->score = 0;
+    m->quiet_score = m->quiet_epoch = 0;
+    m->tracking_drop_count = 0;
+    m->exhausted_score = 0;
+    m->scene_change_count = 0;
     m->sad = 0;
     m->laplacian = 0;
     m->smoothed = 0;
@@ -1765,6 +1809,19 @@ static inline void smoothaf_monitor_schedule_after(struct smoothaf_monitor *m,
                              smoothaf_monitor_interval_ms(m->interval_index);
 }
 
+/* A slow idle interval must not consume the search deadline. A frame
+ * captured before settle must not alter the environmental reference. */
+static inline void smoothaf_monitor_schedule_episode(
+    struct smoothaf_monitor *m, const struct smoothaf_vlog_af *af,
+    uint32_t completed, int processed)
+{
+    if (!af->armed) return;
+    if (af->awaiting_result)
+        m->metrics.next_due_ms = af->settle_until_ms;
+    else if (processed && af->state == SMOOTHAF_VLOG_AF_PROBING)
+        m->metrics.next_due_ms = completed + 100u;
+}
+
 static inline int smoothaf_monitor_lighting_changed(
     const struct smoothaf_monitor *m, int mean)
 {
@@ -1829,6 +1886,82 @@ static inline void smoothaf_monitor_qualify_reference(
     smoothaf_monitor_schedule_after(m, now);
 }
 
+/* Only idle, independent frames can release HOLD or reopen an exhausted
+ * provisional epoch. Lens motion itself must never count as a scene change. */
+static inline void smoothaf_monitor_tracking_update(
+    struct smoothaf_monitor *m, const struct smoothaf_vlog_af *af,
+    const struct smoothaf_monitor_sample *s, int post_move)
+{
+    /* Two unproductive bidirectional sweeps are enough. Keep observing
+     * the ROI without driving until contrast changes consistently. */
+    if (post_move && !af->armed && af->fast_tracking && af->auto_probe_enabled &&
+        af->neutral_limit_streak >= 2 && af->episode_result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT &&
+        af->best <= af->initial_score + smoothaf_deadband(af->initial_score) &&
+        af->current_position == 0 && s->valid && s->confident)
+    {
+        m->scene_change_count = 0;
+        m->quiet_score = s->score;
+        m->quiet_epoch = m->reference_epoch;
+    }
+    if (m->quiet_score)
+    {
+        if (m->reference_epoch != m->quiet_epoch)
+            m->quiet_score = 0;
+        else if (!post_move && s->valid && s->confident &&
+                 m->state != SMOOTHAF_MONITOR_UNCERTAIN &&
+                 smoothaf_abs(s->score - m->quiet_score) > m->quiet_score / 6 &&
+                 smoothaf_abs(s->score - m->quiet_score) > smoothaf_deadband(m->quiet_score))
+        {
+            if (++m->scene_change_count >= 4)
+                m->quiet_score = 0;
+        }
+        else m->scene_change_count = 0;
+        if (m->quiet_score) return;
+        if (m->reference_state == SMOOTHAF_MONITOR_REF_PROVISIONAL &&
+            m->reference_epoch == m->quiet_epoch && m->reference_epoch != INT32_MAX)
+            m->reference_epoch++;
+        m->scene_change_count = 0;
+    }
+    if (post_move || af->armed || !af->continuous_armed || af->safety_paused ||
+        af->algorithm != SMOOTHAF_ALGORITHM_ADAPTIVE_HC ||
+        !s->valid || !s->confident || m->state != SMOOTHAF_MONITOR_STABLE)
+    {
+        m->tracking_drop_count = m->scene_change_count = 0;
+        return;
+    }
+    if (m->reference_state == SMOOTHAF_MONITOR_REF_VALID &&
+        s->score * 100 < m->reference * 85 &&
+        m->smoothed * 100 < m->reference * 85)
+    {
+        if (++m->tracking_drop_count >= 4)
+        {
+            m->tracking_drop_count = 0;
+            m->possible_blur = 1;
+            smoothaf_monitor_transition(m, SMOOTHAF_MONITOR_POSSIBLE_BLUR);
+        }
+    }
+    else m->tracking_drop_count = 0;
+
+    if (!smoothaf_vlog_af_acquisition_exhausted(af, m->reference_state,
+                                                m->reference_epoch) ||
+        af->session_acquisitions >= SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS)
+    {
+        m->exhausted_score = m->scene_change_count = 0;
+        return;
+    }
+    if (!m->exhausted_score) m->exhausted_score = s->score;
+    if (s->score > m->exhausted_score + m->exhausted_score / 3 &&
+        s->score > m->exhausted_score + smoothaf_deadband(m->exhausted_score))
+    {
+        if (++m->scene_change_count >= 4)
+        {
+            m->scene_change_count = m->exhausted_score = 0;
+            if (m->reference_epoch != INT32_MAX) m->reference_epoch++;
+        }
+    }
+    else m->scene_change_count = 0;
+}
+
 static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
                                            const struct smoothaf_monitor_sample *s,
                                            uint32_t now)
@@ -1840,6 +1973,7 @@ static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
     if (!s->valid)
     {
         if (m->metrics.invalid != UINT32_MAX) m->metrics.invalid++;
+        m->blur_bad_count = m->recovery_count = m->lighting_count = 0;
         smoothaf_monitor_transition(m, SMOOTHAF_MONITOR_UNCERTAIN);
         smoothaf_monitor_schedule_after(m, now);
         return;
@@ -1858,8 +1992,7 @@ static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
         /* An unconfident sample is not evidence in either direction.  It must
          * not extend a blur or recovery run, otherwise low / uncertain / low
          * would count as two genuinely consecutive samples. */
-        m->blur_bad_count = 0;
-        m->recovery_count = 0;
+        m->blur_bad_count = m->recovery_count = m->lighting_count = 0;
         smoothaf_monitor_transition(m, SMOOTHAF_MONITOR_UNCERTAIN);
         smoothaf_monitor_schedule_after(m, now);
         return;

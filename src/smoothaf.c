@@ -1345,6 +1345,8 @@ static void smoothaf_movie_start_automatic(void)
         smoothaf_movie_start_pending = 0;
         return;
     }
+    smoothaf_monitor.interval_index = smoothaf_monitor_normalize_interval(
+        smoothaf_monitor_interval);
     smoothaf_monitor_start(&smoothaf_monitor, smoothaf_vlog_metric,
                            (uint32_t)get_ms_clock());
     smoothaf_vlog_algorithm_apply_at_episode_boundary();
@@ -1386,13 +1388,14 @@ static void smoothaf_movie_start_automatic(void)
 static void smoothaf_movie_stop_automatic(void)
 {
     smoothaf_movie_start_pending = 0;
-    if (!smoothaf_movie_automatic_session || !smoothaf_monitor_task_requested ||
-        smoothaf_movie_recording.active)
-        return;
-    smoothaf_request_episode_stop();
-    smoothaf_task_stop_requested = 1;
-    smoothaf_monitor_stop(&smoothaf_monitor);
-    smoothaf_monitor_task_requested = 0;
+    if (!smoothaf_movie_automatic_session) return;
+    /* REC end is session-local. Never set or clear the user's STOP/PANIC
+     * latch here. The worker observes task_stop_requested even in lens I/O. */
+    if (smoothaf_monitor_task_requested)
+    {
+        smoothaf_task_stop_requested = 1;
+        smoothaf_monitor_stop(&smoothaf_monitor);
+    }
     smoothaf_movie_automatic_session = 0;
     /* The monitor task owns final EPISODE_END/SESSION_END ordering. */
     if (!smoothaf_task_running)
@@ -1418,9 +1421,9 @@ static void smoothaf_movie_recording_transition(int recording_class, uint32_t no
             smoothaf_movie_attempt_origin = SMOOTHAF_MOVIE_REJECT_SOURCE_REC_EDGE;
             smoothaf_movie_reject_publish(
                 smoothaf_movie_attempt_origin, SMOOTHAF_MOVIE_REJECT_REASON_GATE);
+            /* A direct H.264 -> RAW/custom switch has no intervening end edge. */
+            smoothaf_movie_stop_automatic();
         }
-        if (smoothaf_movie_automatic_session)
-            smoothaf_request_episode_stop();
     }
     else if (edge == 2)
     {
@@ -1516,6 +1519,8 @@ static int smoothaf_move_with_step(int direction, int step)
     int result;
     int reason;
     int movie_active;
+    int fast = !smoothaf_test_session && smoothaf_vlog_af.armed &&
+               smoothaf_vlog_af.fast_tracking;
     smoothaf_last_block = SMOOTHAF_BLOCK_NONE;
     movie_active = smoothaf_movie_active_recording_allowed(
         smoothaf_vlog_af_mode, smoothaf_movie_active_experimental, lv,
@@ -1570,13 +1575,12 @@ static int smoothaf_move_with_step(int direction, int step)
     smoothaf_telemetry_update(smoothaf_last_score, 0, direction, step,
                               smoothaf_status, 0, SMOOTHAF_BLOCK_NONE);
     if (!smoothaf_test_session &&
-        (smoothaf_vlog_af.armed || smoothaf_vlog_af.continuous_armed) &&
-        ((smoothaf_vlog_af_mode != SMOOTHAF_VLOG_AF_ACTIVE &&
-          smoothaf_vlog_af_mode != SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) ||
-         !smoothaf_enabled || smoothaf_panic || smoothaf_cancel ||
-         smoothaf_task_stop_requested))
+        (smoothaf_vlog_af.armed || smoothaf_vlog_af.continuous_armed))
+        reason = smoothaf_episode_cancel_requested() ? SMOOTHAF_BLOCK_DISABLED
+                                                     : smoothaf_block_reason();
+    if (reason)
     {
-        smoothaf_last_block = SMOOTHAF_BLOCK_DISABLED;
+        smoothaf_last_block = reason;
         smoothaf_last_error = 1;
         smoothaf_log_event_extended(SMOOTHAF_LOG_ABORT,
                                     smoothaf_last_block, direction,
@@ -1594,6 +1598,7 @@ static int smoothaf_move_with_step(int direction, int step)
                                smoothaf_af_confidence, direction, step,
                                smoothaf_vlog_af.current_position,
                                (uint32_t)start, (uint32_t)start);
+    smoothaf_vlog_af.last_feedback_ms = 0;
     smoothaf_vlog_af.last_lens_start_ms = (uint32_t)get_ms_clock();
     if (!smoothaf_test_session && smoothaf_vlog_af.armed)
         smoothaf_vlog_af_begin_deadline(&smoothaf_vlog_af,
@@ -1641,7 +1646,7 @@ static int smoothaf_move_with_step(int direction, int step)
                              (uint16_t)smoothaf_af_episode_id,
                              (uint8_t)smoothaf_vlog_af.commands,
                              (int8_t)direction, (uint8_t)step,
-                             lens_ms, SMOOTHAF_SETTLE_MS, 0);
+                             lens_ms, fast ? SMOOTHAF_TRACKING_SAMPLE_MS : SMOOTHAF_SETTLE_MS, 0);
         smoothaf_persist_log_command_origin(&smoothaf_persist_log,
                               smoothaf_vlog_af.last_lens_end_ms,
                               (uint16_t)smoothaf_af_episode_id,
@@ -1677,7 +1682,7 @@ static int smoothaf_move_with_step(int direction, int step)
                                     smoothaf_af_current_position);
         return 0;
     }
-    msleep(SMOOTHAF_COOLDOWN_MS);
+    if (!fast) msleep(SMOOTHAF_COOLDOWN_MS);
     if (!smoothaf_test_session)
         smoothaf_episode_event(SMOOTHAF_EPISODE_EVENT_SETTLE, 0,
                                smoothaf_last_score, smoothaf_vlog_af.best,
@@ -1727,8 +1732,9 @@ static int smoothaf_vlog_controller_next(int *direction, int *step)
     /* Shared seam calls smoothaf_vlog_af_auto_needs_move() before the selected
      * controller, preserving the production AUTO ordering. */
     return smoothaf_episode_next_command(
-        &smoothaf_vlog_af, smoothaf_vlog_direction,
-        smoothaf_vlog_probe_step(), smoothaf_vlog_step,
+        &smoothaf_vlog_af, smoothaf_vlog_af.auto_probe_enabled
+            ? SMOOTHAF_VLOG_DIRECTION_AUTO : SMOOTHAF_VLOG_DIRECTION_A,
+        smoothaf_vlog_af.controller_step, smoothaf_vlog_af.controller_step,
         direction, step);
 }
 
@@ -1866,7 +1872,10 @@ static void smoothaf_vlog_af_fail(int result, int block)
     {
         if (smoothaf_vlog_af.acquisition_attempt_active)
             smoothaf_vlog_af_note_acquisition_failure(&smoothaf_vlog_af, now);
-        smoothaf_vlog_af_pause_continuous(&smoothaf_vlog_af, result, now);
+        if (result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT)
+            smoothaf_episode_finish_search(&smoothaf_vlog_af, result, now);
+        else
+            smoothaf_vlog_af_pause_continuous(&smoothaf_vlog_af, result, now);
     }
     else
     {
@@ -1948,6 +1957,7 @@ static void smoothaf_monitor_task(void)
     int post_move_lighting;
     int monitor_accept_done;
     int acquire_continuous;
+    int origin_peak;
     struct smoothaf_monitor_sample sample;
     while (smoothaf_monitor.enabled && !smoothaf_cancel &&
            !smoothaf_monitor_deinit && !smoothaf_task_stop_requested)
@@ -1968,7 +1978,8 @@ static void smoothaf_monitor_task(void)
                                          (uint32_t)get_ms_clock()))
             smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_TIMEOUT,
                                   SMOOTHAF_VLOG_AF_BLOCK_NONE);
-        if (smoothaf_episode_cancel_requested())
+        if ((smoothaf_vlog_af.armed || smoothaf_vlog_af.continuous_armed) &&
+            smoothaf_episode_cancel_requested())
         {
             smoothaf_episode_cancel();
             smoothaf_af_episode_result = smoothaf_vlog_af.episode_result;
@@ -1982,7 +1993,7 @@ static void smoothaf_monitor_task(void)
         if (!smoothaf_monitor_due((uint32_t)get_ms_clock(),
                                   smoothaf_monitor.metrics.next_due_ms))
         {
-            msleep(20);
+            msleep(smoothaf_vlog_af.fast_tracking && smoothaf_vlog_af.awaiting_result ? 10 : 20);
             continue;
         }
         if (smoothaf_measure_block_reason())
@@ -2025,19 +2036,24 @@ static void smoothaf_monitor_task(void)
                                      (uint8_t)(valid ? 1 : 0),
                                      (uint8_t)(sample.confident ? 1 : 0));
         }
-        if (smoothaf_vlog_af.last_settle_start_ms &&
-            completed >= smoothaf_vlog_af.last_settle_start_ms &&
-            smoothaf_vlog_af.total_settle_ms <= UINT32_MAX - (completed - smoothaf_vlog_af.last_settle_start_ms))
+        if (sample.valid && sample.confident &&
+            !smoothaf_monitor_lighting_changed(&smoothaf_monitor, sample.mean) &&
+            smoothaf_retry_flat_sample(&smoothaf_vlog_af, sample.score, completed))
         {
-            smoothaf_vlog_af.total_settle_ms += completed - smoothaf_vlog_af.last_settle_start_ms;
-            smoothaf_vlog_af.last_settle_start_ms = 0;
+            smoothaf_monitor_record_duration(&smoothaf_monitor, sample.duration_ms);
+            smoothaf_monitor.metrics.next_due_ms = smoothaf_vlog_af.settle_until_ms;
+            continue;
         }
-        if (smoothaf_vlog_af.last_lens_end_ms &&
-            completed >= smoothaf_vlog_af.last_lens_end_ms + SMOOTHAF_COOLDOWN_MS &&
-            smoothaf_vlog_af.total_sample_wait_ms <= UINT32_MAX - (completed - smoothaf_vlog_af.last_lens_end_ms - SMOOTHAF_COOLDOWN_MS))
+        if (smoothaf_vlog_af.awaiting_result && !smoothaf_vlog_af.controller_measure_only &&
+            smoothaf_vlog_af.mode != SMOOTHAF_VLOG_AF_DRY_RUN)
         {
-            smoothaf_vlog_af.total_sample_wait_ms += completed - smoothaf_vlog_af.last_lens_end_ms - SMOOTHAF_COOLDOWN_MS;
-            smoothaf_vlog_af.last_lens_end_ms = 0;
+            uint32_t settle = completed - smoothaf_vlog_af.last_settle_start_ms;
+            uint32_t wait = completed - smoothaf_vlog_af.last_lens_end_ms;
+            smoothaf_vlog_af.last_feedback_ms = wait;
+            if (smoothaf_vlog_af.total_settle_ms <= UINT32_MAX - settle)
+                smoothaf_vlog_af.total_settle_ms += settle;
+            if (smoothaf_vlog_af.total_sample_wait_ms <= UINT32_MAX - wait)
+                smoothaf_vlog_af.total_sample_wait_ms += wait;
         }
         if (smoothaf_movie_recording.active &&
             smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_DRY_RUN)
@@ -2083,9 +2099,10 @@ static void smoothaf_monitor_task(void)
                                   smoothaf_monitor.state, valid ? 0 : 1,
                                   valid ? 0 : SMOOTHAF_BLOCK_FRAME);
         result_processed = 0;
+        origin_peak = 0;
         auto_probe_measurement = smoothaf_vlog_af.armed &&
                                  !smoothaf_vlog_af.auto_probe_done &&
-                                 smoothaf_vlog_direction_auto_selected() &&
+                                 smoothaf_vlog_af.auto_probe_enabled &&
                                  smoothaf_vlog_af_result_due(&smoothaf_vlog_af, completed);
         if (smoothaf_vlog_af.armed && smoothaf_vlog_af_result_due(&smoothaf_vlog_af, completed))
         {
@@ -2186,11 +2203,12 @@ static void smoothaf_monitor_task(void)
                             (int8_t)smoothaf_vlog_af.auto_probe_selected_direction,
                             probe_reason);
                     }
-                    (void)adapter_continue;
-                    smoothaf_vlog_af.episode_result =
-                        SMOOTHAF_VLOG_AF_RESULT_IMPROVED;
-                    smoothaf_vlog_af.state = SMOOTHAF_VLOG_AF_PROBING;
-                    adapter_continue = 1;
+                    origin_peak = smoothaf_episode_origin_peak(&smoothaf_vlog_af);
+                    if (origin_peak)
+                        smoothaf_episode_finish_search(&smoothaf_vlog_af,
+                            SMOOTHAF_VLOG_AF_RESULT_CONVERGED, completed);
+                    else
+                        smoothaf_vlog_af.state = SMOOTHAF_VLOG_AF_PROBING;
                 }
                 else if (smoothaf_vlog_af.algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
                          !recovery_active && !smoothaf_vlog_af.controller_measure_only)
@@ -2246,8 +2264,12 @@ static void smoothaf_monitor_task(void)
                         }
                     }
                 }
-                if (!auto_probe_measurement && smoothaf_vlog_af.controller_measure_only)
+                else if (!auto_probe_measurement &&
+                         smoothaf_vlog_af.algorithm != SMOOTHAF_ALGORITHM_CURRENT_VLOG)
                 {
+                    /* Post-move and stationary confirmation samples go through
+                     * the same transition. Finalize a terminal action once. */
+                    adapter_continue = smoothaf_vlog_controller_on_score(sample.score);
                     if (smoothaf_persist_logger_is_enabled(&smoothaf_persist_log))
                         smoothaf_persist_log_controller(&smoothaf_persist_log, completed,
                                                         (uint16_t)smoothaf_af_episode_id,
@@ -2255,100 +2277,17 @@ static void smoothaf_monitor_task(void)
                                                         (uint8_t)smoothaf_vlog_af.controller_action,
                                                         (uint8_t)sample.confident,
                                                         smoothaf_vlog_af.best);
-                    smoothaf_vlog_af.controller_measure_only = 0;
-                    adapter_continue = smoothaf_vlog_controller_on_score(sample.score);
                     if (adapter_continue == 2)
                     {
-                        smoothaf_vlog_af.controller_measure_only = 1;
                         smoothaf_vlog_af.awaiting_result = 1;
-                        smoothaf_vlog_af.settle_until_ms = completed;
+                        smoothaf_vlog_af.settle_until_ms = completed + smoothaf_result_delay_ms(&smoothaf_vlog_af);
                         smoothaf_vlog_af.state = SMOOTHAF_VLOG_AF_SETTLING;
                     }
                     else if (!adapter_continue)
-                    {
-                        int controller_result = smoothaf_vlog_af_controller_result(
-                            smoothaf_vlog_af.controller_action, sample.confident, 1);
-                        int controller_locked = controller_result ==
-                            SMOOTHAF_VLOG_AF_RESULT_CONVERGED;
-                        smoothaf_vlog_af.episode_result = controller_result;
-                        if (controller_locked)
-                        {
-                            smoothaf_vlog_af_note_confirmed_success(&smoothaf_vlog_af);
-                            if (smoothaf_vlog_af.mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
-                                smoothaf_vlog_af.continuous_armed)
-                                smoothaf_vlog_af_complete_continuous_episode(
-                                    &smoothaf_vlog_af, completed);
-                            else
-                            {
-                                smoothaf_vlog_af.armed = 0;
-                                smoothaf_vlog_af.state = SMOOTHAF_VLOG_AF_COMPLETE;
-                            }
-                        }
-                        else
-                        {
-                            smoothaf_vlog_af_note_neutral_limit(&smoothaf_vlog_af);
-                            if (smoothaf_vlog_af.mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
-                                smoothaf_vlog_af.continuous_armed)
-                                smoothaf_vlog_af_complete_continuous_episode(
-                                    &smoothaf_vlog_af, completed);
-                            else
-                            {
-                                smoothaf_vlog_af.armed = 0;
-                                smoothaf_vlog_af.state = SMOOTHAF_VLOG_AF_COMPLETE;
-                            }
-                        }
-                    }
-                }
-                else if (!auto_probe_measurement &&
-                         smoothaf_vlog_af.algorithm != SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
-                         !recovery_active)
-                {
-                    if (smoothaf_persist_logger_is_enabled(&smoothaf_persist_log))
-                        smoothaf_persist_log_controller(&smoothaf_persist_log, completed,
-                                                        (uint16_t)smoothaf_af_episode_id,
-                                                        (uint8_t)smoothaf_vlog_af.state,
-                                                        (uint8_t)smoothaf_vlog_af.controller_action,
-                                                        (uint8_t)sample.confident,
-                                                        smoothaf_vlog_af.best);
-                    adapter_continue = smoothaf_vlog_controller_on_score(sample.score);
-                    if (smoothaf_vlog_af.controller_measure_only)
-                    {
-                        smoothaf_vlog_af.awaiting_result = 1;
-                        smoothaf_vlog_af.settle_until_ms = completed;
-                    }
-                    if (!adapter_continue && smoothaf_vlog_af.armed &&
-                        !smoothaf_vlog_af.controller_measure_only &&
-                        smoothaf_vlog_af.controller_action != SMOOTHAF_ADAPTIVE_CONFIRM &&
-                        smoothaf_vlog_af.controller_action != SMOOTHAF_NORMAL_CONFIRM)
-                    {
-                        smoothaf_vlog_af.armed = 0;
-                        smoothaf_vlog_af.state = SMOOTHAF_VLOG_AF_COMPLETE;
-                        int controller_result = smoothaf_vlog_af_controller_result(
-                            smoothaf_vlog_af.controller_action, sample.confident, 1);
-                        int controller_locked = controller_result ==
-                            SMOOTHAF_VLOG_AF_RESULT_CONVERGED;
-                        smoothaf_vlog_af.episode_result = controller_result;
-                        if (controller_locked)
-                        {
-                            smoothaf_vlog_af_note_confirmed_success(&smoothaf_vlog_af);
-                            if (smoothaf_vlog_af.mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
-                                smoothaf_vlog_af.continuous_armed)
-                                smoothaf_vlog_af_complete_continuous_episode(
-                                    &smoothaf_vlog_af, completed);
-                        }
-                        else if (smoothaf_vlog_af.controller_action == SMOOTHAF_ADAPTIVE_NO_CONFIDENCE ||
-                                 smoothaf_vlog_af.controller_action == SMOOTHAF_NORMAL_NO_CONFIDENCE ||
-                                 smoothaf_vlog_af.controller_action == SMOOTHAF_HC_NO_CONFIDENCE)
-                            smoothaf_vlog_af.episode_result = SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN;
-                        else
-                            smoothaf_vlog_af.episode_result = SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT;
-                        if (!controller_locked)
-                            smoothaf_vlog_af_note_neutral_limit(&smoothaf_vlog_af);
-                        if (smoothaf_vlog_af.mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
-                            smoothaf_vlog_af.continuous_armed)
-                            smoothaf_vlog_af_complete_continuous_episode(
-                                &smoothaf_vlog_af, completed);
-                    }
+                        smoothaf_episode_finish_search(&smoothaf_vlog_af,
+                            smoothaf_vlog_af_controller_result(
+                                smoothaf_vlog_af.controller_action, sample.confident, 1),
+                            completed);
                 }
                 if (smoothaf_vlog_af.episode_result == SMOOTHAF_VLOG_AF_RESULT_WORSE &&
                     smoothaf_vlog_af.direction != smoothaf_vlog_af.last_direction)
@@ -2402,9 +2341,11 @@ static void smoothaf_monitor_task(void)
             smoothaf_monitor_log_transitions();
         }
         if (result_processed && !post_move_lighting &&
-            smoothaf_monitor.reference_state != SMOOTHAF_MONITOR_REF_VALID &&
+            (smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_PROVISIONAL ||
+             (smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_VALID &&
+              smoothaf_vlog_af.episode_result == SMOOTHAF_VLOG_AF_RESULT_CONVERGED)) &&
             !smoothaf_vlog_af.armed &&
-            smoothaf_vlog_af_result_qualifies_reference(
+            (origin_peak || smoothaf_vlog_af_result_qualifies_reference(
                 smoothaf_vlog_af.episode_result,
                 smoothaf_vlog_af.auto_probe_done,
                 smoothaf_vlog_af.auto_probe_result,
@@ -2413,8 +2354,8 @@ static void smoothaf_monitor_task(void)
                 smoothaf_vlog_af.initial_score,
                 sample.score,
                 sample.valid && sample.confident,
-                !smoothaf_vlog_direction_auto_selected() ||
-                smoothaf_vlog_af.auto_probe_lighting_valid) &&
+                !smoothaf_vlog_af.auto_probe_enabled ||
+                smoothaf_vlog_af.auto_probe_lighting_valid)) &&
             sample.valid && sample.confident)
         {
             smoothaf_monitor_qualify_reference(&smoothaf_monitor, sample.score,
@@ -2434,13 +2375,15 @@ static void smoothaf_monitor_task(void)
                  smoothaf_vlog_af.acquisition_attempt_active)
             smoothaf_vlog_af_note_acquisition_failure(
                 &smoothaf_vlog_af, completed);
+        smoothaf_monitor_tracking_update(&smoothaf_monitor, &smoothaf_vlog_af,
+                                         &sample, post_move_sample);
         acquire_continuous = sample.valid && sample.confident &&
             smoothaf_monitor.state == SMOOTHAF_MONITOR_STABLE &&
             smoothaf_vlog_af_should_acquire_continuous(
                 &smoothaf_vlog_af, smoothaf_monitor.reference_state,
                 smoothaf_monitor.reference_epoch, smoothaf_vlog_af_mode,
                 smoothaf_enabled, completed);
-        if (!smoothaf_measure_block_reason() && !smoothaf_block_reason() &&
+        if (!smoothaf_monitor.quiet_score && !smoothaf_measure_block_reason() && !smoothaf_block_reason() &&
             (smoothaf_vlog_af_should_resume_continuous(
                 &smoothaf_vlog_af, smoothaf_monitor.state,
                 smoothaf_vlog_af_mode, smoothaf_enabled, completed) ||
@@ -2450,10 +2393,15 @@ static void smoothaf_monitor_task(void)
             smoothaf_vlog_af_start_continuous_episode(
                 &smoothaf_vlog_af, smoothaf_vlog_direction_for_episode(),
                 sample.score);
+            smoothaf_vlog_af.fast_tracking =
+                smoothaf_vlog_af.algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC &&
+                smoothaf_monitor.interval_index == SMOOTHAF_MONITOR_INTERVAL_100;
             if (acquire_continuous)
                 smoothaf_vlog_af_begin_acquisition(
                     &smoothaf_vlog_af, smoothaf_monitor.reference_epoch);
-            if (smoothaf_vlog_direction_auto_selected())
+            smoothaf_vlog_af_set_auto_probe(&smoothaf_vlog_af,
+                                            smoothaf_vlog_direction_auto_selected());
+            if (smoothaf_vlog_af.auto_probe_enabled)
                 smoothaf_vlog_af_auto_begin_measurement(
                     &smoothaf_vlog_af, sample.mean);
             smoothaf_vlog_af.image_ms = 0;
@@ -2477,6 +2425,16 @@ static void smoothaf_monitor_task(void)
                 &smoothaf_vlog_af, smoothaf_monitor.state,
                 smoothaf_monitor.reference_state, smoothaf_vlog_af_mode))
         {
+            smoothaf_vlog_af.controller_step = smoothaf_vlog_probe_step();
+            /* First retry for moderate blur uses a smaller probe. If it
+             * produces no evidence, the next episode uses full step again. */
+            if (smoothaf_vlog_af.continuous_armed &&
+                smoothaf_vlog_af.algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC &&
+                smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_VALID &&
+                smoothaf_vlog_af.neutral_limit_streak == 0 &&
+                sample.score * 4 >= smoothaf_monitor.reference * 3 &&
+                smoothaf_vlog_af.controller_step == 3)
+                smoothaf_vlog_af.controller_step = 2;
             smoothaf_vlog_af.state = SMOOTHAF_VLOG_AF_PROBING;
             if (smoothaf_monitor.reference_state ==
                     SMOOTHAF_MONITOR_REF_PROVISIONAL &&
@@ -2489,7 +2447,7 @@ static void smoothaf_monitor_task(void)
             smoothaf_vlog_af.algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
             smoothaf_vlog_af.recovery.phase == SMOOTHAF_RECOVERY_IDLE &&
             sample.valid && sample.confident &&
-            (!smoothaf_vlog_direction_auto_selected() ||
+            (!smoothaf_vlog_af.auto_probe_enabled ||
              smoothaf_vlog_af.auto_probe_done) &&
             smoothaf_far_focus_recovery &&
             smoothaf_recovery_should_start(smoothaf_enabled, sample.score,
@@ -2509,19 +2467,26 @@ static void smoothaf_monitor_task(void)
                                   SMOOTHAF_VLOG_AF_BLOCK_NONE);
             result_processed = 1;
         }
-        if (!result_processed && smoothaf_vlog_af.armed && smoothaf_vlog_af.state == SMOOTHAF_VLOG_AF_PROBING &&
+        /* Reuse the settled frame immediately. Command authorization, STOP,
+         * recording class and deadline are still checked on every move. */
+        if ((!result_processed || smoothaf_vlog_af.fast_tracking) &&
+            sample.valid && sample.confident &&
+            smoothaf_monitor.state != SMOOTHAF_MONITOR_UNCERTAIN &&
+            smoothaf_vlog_af.armed && smoothaf_vlog_af.state == SMOOTHAF_VLOG_AF_PROBING &&
             !smoothaf_vlog_af.awaiting_result)
         {
             gate_reason = smoothaf_vlog_af_command_block_reason_for(
                 &smoothaf_vlog_af, smoothaf_vlog_af_mode,
-                smoothaf_enabled, completed);
+                smoothaf_enabled, (uint32_t)get_ms_clock());
             if (gate_reason != SMOOTHAF_VLOG_AF_BLOCK_NONE)
             {
                 smoothaf_af_command_block = gate_reason;
                 if (gate_reason == SMOOTHAF_VLOG_AF_BLOCK_DISABLED)
                     smoothaf_last_block = SMOOTHAF_BLOCK_DISABLED;
-                smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_BLOCKED,
-                                      gate_reason);
+                if (gate_reason == SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT)
+                    smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT, gate_reason);
+                else
+                    smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_BLOCKED, gate_reason);
             }
             else if (smoothaf_vlog_af_uses_dry_run(&smoothaf_vlog_af,
                                                     smoothaf_vlog_af_mode))
@@ -2625,6 +2590,8 @@ static void smoothaf_monitor_task(void)
             }
         }
         smoothaf_monitor_log_transitions();
+        smoothaf_monitor_schedule_episode(&smoothaf_monitor, &smoothaf_vlog_af,
+                                           completed, result_processed);
         /* Advance COOLDOWN only after this pass.  The state change itself never
          * commands the lens; a later monitor pass may act on PROBING. */
         smoothaf_vlog_af_advance_cooldown(&smoothaf_vlog_af,
@@ -2636,6 +2603,8 @@ static void smoothaf_monitor_task(void)
     smoothaf_cancel_pending_measure();
     if (smoothaf_af_episode_id && !smoothaf_af_episode_complete)
         smoothaf_episode_stop();
+    else if (smoothaf_vlog_af.continuous_armed)
+        smoothaf_vlog_af_stop(&smoothaf_vlog_af);
     if (smoothaf_af_episode_summary_pending && !smoothaf_af_episode_complete)
         smoothaf_episode_summary_publish(
             (smoothaf_episode_result_t)smoothaf_episode_result_map(
@@ -2649,6 +2618,7 @@ static void smoothaf_monitor_task(void)
 
     smoothaf_persist_logger_sync_config();
     smoothaf_monitor_task_requested = 0;
+    smoothaf_movie_automatic_session = 0;
 }
 
 static void smoothaf_measure_task(void)
@@ -3633,6 +3603,8 @@ static MENU_SELECT_FUNC(smoothaf_monitor_toggle_select)
     }
     if (!smoothaf_d1_start_monitor_owner())
         return;
+    smoothaf_monitor.interval_index = smoothaf_monitor_normalize_interval(
+        smoothaf_monitor_interval);
     smoothaf_monitor_start(&smoothaf_monitor, smoothaf_vlog_metric,
                            (uint32_t)get_ms_clock());
     smoothaf_session_started_ms = (uint32_t)get_ms_clock();
@@ -3789,6 +3761,17 @@ static const char *smoothaf_vlog_af_state_name_for(int state)
 
 static const char *smoothaf_vlog_af_state_name(void)
 {
+    if (smoothaf_vlog_af.continuous_armed && !smoothaf_vlog_af.armed &&
+        !smoothaf_vlog_af.safety_paused && smoothaf_monitor.enabled)
+    {
+        if (smoothaf_monitor.quiet_score) return "WAIT SCENE";
+        if (smoothaf_vlog_af_acquisition_exhausted(&smoothaf_vlog_af,
+                smoothaf_monitor.reference_state, smoothaf_monitor.reference_epoch))
+            return "ACQ LIMIT";
+        if (smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_VALID &&
+            smoothaf_monitor.state == SMOOTHAF_MONITOR_STABLE)
+            return "HOLD";
+    }
     return smoothaf_vlog_af_state_name_for(smoothaf_vlog_af.state);
 }
 
@@ -3839,6 +3822,16 @@ static MENU_UPDATE_FUNC(smoothaf_af_move_attempts_update)
 
 static MENU_UPDATE_FUNC(smoothaf_af_lens_calls_update)
 { MENU_SET_VALUE("%d", (int)smoothaf_af_lens_calls); }
+
+static MENU_UPDATE_FUNC(smoothaf_af_timing_update)
+{
+    uint32_t feedback = smoothaf_vlog_af.last_feedback_ms;
+    uint32_t lens = smoothaf_vlog_af.last_lens_end_ms - smoothaf_vlog_af.last_lens_start_ms;
+    if (feedback)
+        MENU_SET_VALUE("%u + %u ms", (unsigned)lens, (unsigned)feedback);
+    else
+        MENU_SET_VALUE("--");
+}
 
 static MENU_UPDATE_FUNC(smoothaf_af_move_successes_update)
 { MENU_SET_VALUE("%d", (int)smoothaf_af_move_successes); }
@@ -3903,7 +3896,9 @@ static MENU_UPDATE_FUNC(smoothaf_af_next_block_update)
         &smoothaf_vlog_af, smoothaf_monitor.state,
         smoothaf_monitor.reference_state, smoothaf_monitor.reference_epoch,
         smoothaf_vlog_af_mode, smoothaf_enabled, (uint32_t)get_ms_clock());
-    MENU_SET_VALUE("%s", smoothaf_vlog_af_next_block_name(reason));
+    MENU_SET_VALUE("%s", smoothaf_monitor.quiet_score && smoothaf_vlog_af.continuous_armed &&
+                   !smoothaf_vlog_af.safety_paused ? "WAIT SCENE" :
+                   smoothaf_vlog_af_next_block_name(reason));
 }
 
 static MENU_UPDATE_FUNC(smoothaf_af_recheck_update)
@@ -3939,6 +3934,30 @@ static int smoothaf_vlog_af_arm_block_reason(void)
     if (is_focus_stack_enabled()) return SMOOTHAF_BLOCK_FOCUS_STACK;
     if (smoothaf_vlog_step < 1 || smoothaf_vlog_step > 3) return SMOOTHAF_BLOCK_PARAMS;
     return SMOOTHAF_BLOCK_NONE;
+}
+
+static MENU_SELECT_FUNC(smoothaf_tracking_preset_select)
+{
+    if (smoothaf_enabled || smoothaf_monitor.enabled || smoothaf_is_task_running() ||
+        smoothaf_monitor_task_requested || smoothaf_vlog_af.armed ||
+        smoothaf_vlog_af.continuous_armed || RECORDING_H264 || RECORDING_CUSTOM ||
+        RECORDING_RAW)
+    {
+        smoothaf_last_block = SMOOTHAF_BLOCK_BUSY;
+        return;
+    }
+    smoothaf_vlog_algorithm = SMOOTHAF_ALGORITHM_ADAPTIVE_HC;
+    smoothaf_vlog_direction = SMOOTHAF_VLOG_DIRECTION_AUTO;
+    smoothaf_vlog_step = 3;
+    smoothaf_vlog_metric = SMOOTHAF_METRIC_SAD;
+    smoothaf_monitor_interval = SMOOTHAF_MONITOR_INTERVAL_100;
+    smoothaf_monitor.interval_index = smoothaf_monitor_interval;
+    smoothaf_vlog_episode_limit = SMOOTHAF_TRACKING_COMMANDS;
+    smoothaf_far_focus_recovery = 0;
+    smoothaf_movie_active_experimental = 0;
+    smoothaf_vlog_af_mode = SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS;
+    smoothaf_vlog_algorithm_apply_at_episode_boundary();
+    smoothaf_last_block = SMOOTHAF_BLOCK_NONE;
 }
 
 static MENU_SELECT_FUNC(smoothaf_vlog_af_episode_select)
@@ -4780,6 +4799,8 @@ static struct menu_entry smoothaf_menu[] =
       .help = "Enable lens movement for explicit focus actions." },
     { .name = "Vlog Monitor", .select = menu_open_submenu,
       .children = (struct menu_entry[]){
+        { .name = "Tracking Preset", .select = smoothaf_tracking_preset_select,
+          .help = "Idle, Enable OFF. Sets continuous AUTO 3/2, 6+4 max, 100ms. Movie Exp OFF. Does not arm." },
         { .name = "Monitoring", .select = smoothaf_monitor_toggle_select,
           .update = smoothaf_monitor_toggle_update,
           .help = "Toggle periodic read-only monitoring; no automatic lens movement." },
@@ -4799,7 +4820,7 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "AF Direction", .priv = &smoothaf_vlog_direction,
           .min = SMOOTHAF_VLOG_DIRECTION_AUTO, .max = SMOOTHAF_VLOG_DIRECTION_B,
           .choices = CHOICES("AUTO", "A", "B"),
-          .help = "AUTO probes both sides once; A/B force the initial direction. Focus Test is independent." },
+          .help = "Fast AUTO follows the first clear gain. A/B force the initial direction." },
         { .name = "Movie Active Exp", .priv = &smoothaf_movie_active_experimental,
           .max = 1,
           .help = "Authorize physical lens_focus only for normal H.264 Movie; default OFF." },
@@ -4811,11 +4832,11 @@ static struct menu_entry smoothaf_menu[] =
           .choices = CHOICES("SAD", "Laplacian"),
           .help = "Sharpness metric used by Vlog monitoring and AF." },
         { .name = "Vlog Step", .priv = &smoothaf_vlog_step, .min = 1, .max = 3,
-          .unit = UNIT_DEC, .help = "Physical step used by Vlog AF; default is 3." },
+          .unit = UNIT_DEC, .help = "Adaptive continuous uses 3 then 2. Other settings use a fixed step." },
         { .name = "Sample Int", .priv = &smoothaf_monitor_interval,
           .min = SMOOTHAF_MONITOR_INTERVAL_1000, .max = SMOOTHAF_MONITOR_INTERVAL_100,
           .choices = CHOICES("1000 ms", "500 ms", "250 ms", "100 ms"),
-          .help = "Monitor sampling interval; the same setting drives the monitor task." },
+          .help = "100ms enables fast Adaptive continuous. Restart monitoring to apply." },
         { .name = "Session State", .update = smoothaf_vlog_af_session_state_update },
         { .name = "AF State", .update = smoothaf_vlog_af_state_update },
         { .name = "Monitor Status", .update = smoothaf_monitor_status_update,
@@ -4896,6 +4917,8 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "AF EPs Done", .update = smoothaf_af_episodes_completed_update },
         { .name = "Move Attempts", .update = smoothaf_af_move_attempts_update },
         { .name = "Lens Calls", .update = smoothaf_af_lens_calls_update },
+        { .name = "Lens + Sample", .update = smoothaf_af_timing_update,
+          .help = "Last drive call duration + time from return to the accepted reading." },
         { .name = "Move Success", .update = smoothaf_af_move_successes_update },
         { .name = "AF CMDs This EP", .update = smoothaf_af_commands_episode_update },
         { .name = "AUTO Probe CMDs", .update = smoothaf_af_auto_probe_commands_update },

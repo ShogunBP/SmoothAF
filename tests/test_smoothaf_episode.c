@@ -548,8 +548,125 @@ static void test_monitor_policy_edges(void)
           "continuous consent remains separate from bounded episode armed state");
 }
 
+static void test_tracking_profile(void)
+{
+    struct smoothaf_vlog_af af;
+    struct smoothaf_monitor m;
+    struct smoothaf_monitor_sample sample = {0};
+    int d, step, action = 1, i;
+    uint32_t now = UINT32_MAX - 300;
+    /* Two almost flat steps before the coarse ascent, then a narrower peak
+     * between coarse samples. Last sample is stationary confirmation. */
+    const int scores[] = {1001, 999, 1300, 1600, 1200, 1600, 1800, 1400, 1800, 1800};
+    const int moves[] = {3, 3, 3, 3, 3, -3, 2, 2, -2};
+    smoothaf_monitor_init(&m, 0, SMOOTHAF_MONITOR_INTERVAL_1000);
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_ADAPTIVE_HC);
+    smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+    smoothaf_vlog_af_set_episode_limit(&af, 12);
+    smoothaf_vlog_af_start_continuous_episode(&af, 1, 1000);
+    af.state = SMOOTHAF_VLOG_AF_PROBING;
+    for (i = 0; i < 10 && action; i++)
+    {
+        if (action == 1)
+        {
+            CHECK(smoothaf_vlog_af_can_command(&af, 1, now), "tracking move authorized");
+            if (!smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_B,
+                                                3, 3, &d, &step))
+            {
+                CHECK(0, "unexpected terminal command");
+                return;
+            }
+            CHECK(i < 9 && d * step == moves[i], "coarse, return and refine sequence");
+            smoothaf_episode_commit_move(&af, d, step, now);
+            smoothaf_monitor_schedule_episode(&m, &af, now, 0);
+            CHECK(m.metrics.next_due_ms == now + SMOOTHAF_VLOG_AF_SETTLE_MS,
+                  "settle deadline replaces idle interval, including wrap");
+            now = m.metrics.next_due_ms;
+        }
+        else now += SMOOTHAF_VLOG_AF_SETTLE_MS;
+        smoothaf_episode_prepare_score(&af, scores[i], now);
+        action = smoothaf_episode_on_score(&af, scores[i]);
+        if (action == 1)
+        {
+            smoothaf_monitor_schedule_episode(&m, &af, now, 1);
+            CHECK(m.metrics.next_due_ms == now + 100u, "bounded inter-move interval");
+            now = m.metrics.next_due_ms;
+        }
+    }
+    CHECK(!action && af.controller_action == SMOOTHAF_ADAPTIVE_LOCKED &&
+          af.commands == 9 && af.current_position == 14, "confirmed fine peak");
+    smoothaf_episode_finish_search(&af, SMOOTHAF_VLOG_AF_RESULT_CONVERGED, now);
+    CHECK(af.episodes_completed == 1 && !af.armed, "finish exactly once");
+    smoothaf_monitor_qualify_reference(&m, 1800, 80, 0, now);
+    sample.valid = sample.confident = 1;
+    sample.mean = 80;
+    for (i = 0; i < 100; i++)
+    {
+        sample.score = 1800 + (i % 2 ? 20 : -20);
+        smoothaf_monitor_accept(&m, &sample, now += 250);
+        CHECK(!smoothaf_vlog_af_should_resume_continuous(&af, m.state, af.mode, 1, now),
+              "no hunting in HOLD");
+    }
+    sample.score = 800;
+    for (i = 0; i < 10; i++)
+        smoothaf_monitor_accept(&m, &sample, now += 250);
+    CHECK(smoothaf_vlog_af_should_resume_continuous(&af, m.state, af.mode, 1, now),
+          "persistent contrast loss releases HOLD");
+    af.controller_measure_only = 1;
+    smoothaf_vlog_af_start_continuous_episode(&af, -1, 800);
+    CHECK(!af.controller_measure_only, "no stale confirmation from previous episode");
+    smoothaf_episode_finish_search(&af, SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT, now);
+    CHECK(!af.safety_paused && !af.consecutive_failures && af.neutral_limit_streak == 1,
+          "budget exhaustion is neutral");
+}
+
+static void test_tracking_origin_and_flat(void)
+{
+    struct smoothaf_vlog_af af;
+    int i, d, step;
+    const int scores[] = {800, 1000, 750, 1005};
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_set_algorithm(&af, SMOOTHAF_ALGORITHM_ADAPTIVE_HC);
+    smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+    smoothaf_vlog_af_set_auto_probe(&af, 1);
+    smoothaf_vlog_af_start_continuous_episode(&af, 1, 1000);
+    smoothaf_vlog_af_auto_begin_measurement(&af, 80);
+    for (i = 0; i < 4; i++)
+    {
+        CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_AUTO,
+                                             3, 3, &d, &step), "AUTO probe");
+        smoothaf_episode_commit_move(&af, d, step, i * 300);
+        smoothaf_episode_prepare_score(&af, scores[i], i * 300 + 120);
+        smoothaf_episode_on_auto_score(&af, scores[i]);
+    }
+    CHECK(smoothaf_episode_origin_peak(&af) && af.initial_score == 1005,
+          "both sides worse and return confirms origin");
+    af.auto_probe_first_delta = 0;
+    CHECK(!smoothaf_episode_origin_peak(&af), "flat side cannot qualify");
+    af.auto_probe_first_delta = -200;
+    af.auto_probe_lighting_valid = 0;
+    CHECK(!smoothaf_episode_origin_peak(&af), "lighting veto");
+    smoothaf_vlog_af_set_auto_probe(&af, 0);
+    smoothaf_vlog_af_start_continuous_episode(&af, 1, 1000);
+    smoothaf_vlog_af_set_episode_limit(&af, 12);
+    for (i = 0; i < 8; i++)
+    {
+        CHECK(smoothaf_episode_next_command(&af, SMOOTHAF_VLOG_DIRECTION_B,
+                                             3, 3, &d, &step), "flat scan");
+        if (i == 6) CHECK(d == -1, "opposite probe crosses the origin");
+        smoothaf_episode_commit_move(&af, d, step, i * 300);
+        smoothaf_episode_prepare_score(&af, 1000, i * 300 + 120);
+        smoothaf_episode_on_score(&af, 1000);
+    }
+    CHECK(af.current_position == 0 && af.controller_action == SMOOTHAF_ADAPTIVE_NO_PROGRESS,
+          "flat scene returns without claiming lock");
+}
+
 int main(void)
 {
+    test_tracking_profile();
+    test_tracking_origin_and_flat();
     test_legacy_peak_and_reversal();
     test_position_units_and_auto_baseline();
     test_recovery_position_is_episode_relative();

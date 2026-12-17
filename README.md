@@ -1,5 +1,7 @@
 # SmoothAF
 
+**Development branch** · [Revisão do AF contínuo, preset e testes na T3i](docs/AF-CONTINUO.md)
+
 **SmoothAF v0.8.0-beta.1 - Experimental pre-release**
 
 **Fast focus. Minimal movement.**

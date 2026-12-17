@@ -586,6 +586,7 @@ struct smoothaf_adaptive_policy
     int max_reversals;
     int confirmations;
     int min_score;
+    int continuous;
 };
 
 struct smoothaf_adaptive_hc
@@ -626,6 +627,7 @@ static inline void smoothaf_adaptive_policy_default(
     policy->max_reversals = SMOOTHAF_ADAPTIVE_MAX_REVERSALS;
     policy->confirmations = SMOOTHAF_ADAPTIVE_CONFIRMATIONS;
     policy->min_score = SMOOTHAF_ADAPTIVE_MIN_SCORE;
+    policy->continuous = 0;
 }
 
 static inline int smoothaf_adaptive_clamp(const struct smoothaf_adaptive_policy *p,
@@ -747,11 +749,9 @@ static inline enum smoothaf_adaptive_action smoothaf_adaptive_hc_on_score(
     {
         if (score + db < hc->best)
         {
+            /* A lost confirmation at the estimated peak gives no direction. */
             hc->confirmations = 0;
-            hc->phase = SMOOTHAF_ADAPTIVE_PHASE_RETURN;
-            return smoothaf_adaptive_hc_schedule(hc,
-                                                  hc->best_pos < hc->pos ? -1 : 1,
-                                                  hc->step);
+            return SMOOTHAF_ADAPTIVE_NO_PROGRESS;
         }
         hc->confirmations++;
         if (hc->confirmations >= hc->policy.confirmations)
@@ -770,21 +770,44 @@ static inline enum smoothaf_adaptive_action smoothaf_adaptive_hc_on_score(
             hc->best = score;
             hc->best_pos = hc->pos;
         }
+        /* Retrace each coarse command on a flat start. Never infer a
+         * physical return from the abstract position alone. */
+        if (hc->pos != hc->best_pos)
+            return smoothaf_adaptive_hc_schedule(hc,
+                hc->pos < hc->best_pos ? 1 : -1, hc->step);
+        if (score + db < hc->best)
+            return SMOOTHAF_ADAPTIVE_NO_PROGRESS;
         hc->confirmations = 1;
         if (hc->phase == SMOOTHAF_ADAPTIVE_PHASE_RETURN &&
             hc->best_pos == 0)
         {
+            /* A sweep with no gain must not spend its final command
+             * leaving the origin. Keep a return available. */
+            if (hc->policy.continuous && hc->commands + 2 > hc->policy.max_commands)
+                return SMOOTHAF_ADAPTIVE_NO_PROGRESS;
             hc->phase = SMOOTHAF_ADAPTIVE_PHASE_OPPOSITE;
             hc->reversals++;
             if (hc->reversals > hc->policy.max_reversals)
                 return SMOOTHAF_ADAPTIVE_LIMIT;
-            return smoothaf_adaptive_hc_schedule(hc, -hc->direction,
+            /* The return direction already points at the other side. */
+            return smoothaf_adaptive_hc_schedule(hc, hc->direction,
                                                   hc->policy.min_step);
         }
         if (hc->phase == SMOOTHAF_ADAPTIVE_PHASE_OPPOSITE_RETURN)
         {
             hc->pending = 0;
             return SMOOTHAF_ADAPTIVE_NO_PROGRESS;
+        }
+        /* One fine pass after returning with the same coarse magnitude.
+         * Leave room to undo a fine probe and verify the peak. */
+        if (hc->policy.continuous && hc->step > hc->policy.min_step &&
+            hc->commands + 2 <= hc->policy.max_commands &&
+            hc->reversals + 2 <= hc->policy.max_reversals)
+        {
+            hc->phase = SMOOTHAF_ADAPTIVE_PHASE_SEARCH;
+            hc->reversals++;
+            return smoothaf_adaptive_hc_schedule(hc, -hc->direction,
+                                                  hc->policy.min_step);
         }
         hc->phase = SMOOTHAF_ADAPTIVE_PHASE_CONFIRM;
         return SMOOTHAF_ADAPTIVE_CONFIRM;
@@ -795,7 +818,7 @@ static inline enum smoothaf_adaptive_action smoothaf_adaptive_hc_on_score(
         hc->best = score;
         hc->best_pos = hc->pos;
         hc->confirmations = 0;
-        if (hc->step < hc->policy.max_step) hc->step++;
+        if (!hc->policy.continuous && hc->step < hc->policy.max_step) hc->step++;
         hc->phase = SMOOTHAF_ADAPTIVE_PHASE_SEARCH;
         return smoothaf_adaptive_hc_schedule(hc, hc->direction, hc->step);
     }
@@ -813,12 +836,19 @@ static inline enum smoothaf_adaptive_action smoothaf_adaptive_hc_on_score(
 
     if (hc->phase == SMOOTHAF_ADAPTIVE_PHASE_SEARCH)
     {
+        /* Cross up to three low-gradient samples during acquisition.
+         * Reserve enough moves to undo the excursion on a flat scene. */
+        if (hc->policy.continuous && hc->best_pos == 0 &&
+            hc->reversals == 0 && hc->commands < 3 &&
+            (hc->commands + 1) * 2 <= hc->policy.max_commands &&
+            score + db >= hc->best)
+            return smoothaf_adaptive_hc_schedule(hc, hc->direction, hc->step);
         hc->phase = SMOOTHAF_ADAPTIVE_PHASE_RETURN;
         hc->reversals++;
         if (hc->reversals > hc->policy.max_reversals)
             return SMOOTHAF_ADAPTIVE_LIMIT;
         return smoothaf_adaptive_hc_schedule(hc, -hc->direction,
-                                              hc->policy.min_step);
+                                              hc->step);
     }
 
     hc->pending = 0;
