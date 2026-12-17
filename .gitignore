@@ -9,7 +9,6 @@
 *.obj
 *.exe
 *.panic
-/*.log
 /*.tmp
 /*.temp
 /*.bak
@@ -30,7 +29,6 @@ hgdiff.tmp
 /release/
 /tmp/
 /temp/
-/logs/
 
 # Local agent configuration and worktrees
 /.claude/
