@@ -19,7 +19,7 @@
  * FIO Backend Configuration
  * ============================================================ */
 
-#define SMOOTHAF_LOG_FIO_MAX_FILES      9        /* SMTH000.LOG .. SMTH008.LOG */
+#define SMOOTHAF_LOG_FIO_MAX_FILES      1000     /* SMTH000.LOG .. SMTH999.LOG */
 #define SMOOTHAF_LOG_FIO_MAX_SIZE_KB    256      /* Per-file size limit (KB) */
 #define SMOOTHAF_LOG_FIO_DIR            "ML/LOGS" /* Log directory */
 #define SMOOTHAF_LOG_FIO_PATTERN        "SMTH%03d.LOG"  /* 8.3 filename pattern */
@@ -159,10 +159,35 @@ void smoothaf_log_fio_request_close(struct smoothaf_log_fio_backend *fio);
 bool smoothaf_log_fio_has_pending(const struct smoothaf_log_fio_backend *fio);
 bool smoothaf_log_fio_is_quiescent(const struct smoothaf_log_fio_backend *fio);
 
+static inline bool smoothaf_log_fio_retry_pending(
+    const struct smoothaf_log_fio_backend *fio)
+{
+    return fio && fio->retry_pending;
+}
+
 /* Get error statistics */
 uint32_t smoothaf_log_fio_get_write_errors(const struct smoothaf_log_fio_backend *fio);
 uint32_t smoothaf_log_fio_get_partial_writes(const struct smoothaf_log_fio_backend *fio);
 int smoothaf_log_fio_get_last_error(const struct smoothaf_log_fio_backend *fio);
+
+/* Stable operator-facing names for the numeric FIO result retained in the
+ * backend.  Keep the numeric value in diagnostics as well: it is useful when
+ * comparing historical captures, while the name makes field diagnosis
+ * possible without memorizing private error codes. */
+static inline const char *smoothaf_log_fio_error_name(int error)
+{
+    switch (error)
+    {
+        case 0:  return "NONE";
+        case -1: return "NO_CARD";
+        case -2: return "MAX_FILES";
+        case -3: return "OPEN_FAILED";
+        case -4: return "WRITE_FAILED";
+        case -5: return "PARTIAL_WRITE";
+        case -6: return "BATCH_TOO_LARGE";
+        default: return "UNKNOWN";
+    }
+}
 
 /* Simulated card presence for host tests */
 void smoothaf_log_fio_set_card_present(bool present);
@@ -171,6 +196,7 @@ bool smoothaf_log_fio_is_card_present(void);
 /* Limit each simulated FIO write to exercise short-write retry handling. */
 void smoothaf_log_fio_set_simulated_write_chunk(uint32_t max_bytes);
 uint32_t smoothaf_log_fio_sim_write_calls(void);
+void smoothaf_log_fio_set_simulated_create_failure(bool failed);
 #endif
 
 /* ============================================================

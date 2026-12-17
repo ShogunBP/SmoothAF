@@ -1,6 +1,6 @@
 # SmoothAF
 
-**Development branch** · [Revisão do AF contínuo, preset e testes na T3i](docs/AF-CONTINUO.md)
+**Experimental** · [Revisão do AF contínuo, preset e testes na T3i](docs/AF-CONTINUO.md) · [Logs em RAM e exportação manual](docs/SmoothAF-logs.md)
 
 **SmoothAF v0.8.0-beta.1 - Experimental pre-release**
 
@@ -63,21 +63,22 @@ Requirements:
 From the repository root:
 
 ```powershell
-.\build-smoothaf.ps1
-.\build-smoothaf.ps1 -TestOnly
-.\build-smoothaf.ps1 -Clean
-.\build-smoothaf.ps1 -Release
+.\build-smoothaf.ps1              # opens interactive menu (build, ARM verify, tests, promote, validate)
+.\build-smoothaf.ps1 -Build       # non-interactive sequential release build (OBS OFF)
+.\build-smoothaf.ps1 -ArmVerify   # non-interactive ARM verification release build (OBS ON)
+.\build-smoothaf.ps1 -TestOnly    # run host tests only
+.\build-smoothaf.ps1 -PromoteVersion [-FromRelease v0.01]
 ```
 
-The build creates the Docker image, runs the host tests with `-TestOnly`, copies the project into a temporary Legacy tree, generates module strings, builds the ARM module with `make clean all` (never `nodep`), checks dependencies, and computes SHA-256. The build never accesses an SD card or modifies a Magic Lantern tree permanently. `-Release` additionally writes a hash-named copy under `artifacts/releases/`.
+Running `.\build-smoothaf.ps1` without flags opens an interactive menu that asks which action to run and, when promoting a version, lists all valid clean releases eligible to become the next `v<major>.0`. The build creates the Docker image, runs the host tests with `-TestOnly`, copies the project into a temporary Legacy tree, generates module strings, builds the ARM module with `make clean all` (never `nodep`), checks dependencies, and computes SHA-256. The build never accesses an SD card or modifies a Magic Lantern tree permanently. Every ARM build is published sequentially under `artifacts/releases/v<major>.<seq>/` (e.g., `v0.01`, `v0.02`), and promotion writes the authorized clean release to `artifacts/versions/v<major>.0/` (tracked in Git) while advancing `artifacts/VERSION`.
 
 ## Usage
 
 1. Load the module and confirm that no lens movement occurs during loading.
 2. Confirm `Enable` is off.
-3. Use `Diagnostic > Measure` for a read-only measurement.
+3. Use `Focus Tests > Measure` for a read-only measurement.
 4. Enable the module manually.
-5. Use `Diagnostic > Focus Step` for one controlled step.
+5. Use `Focus Tests > Focus Step` for one controlled step.
 6. Set `Step Size` only after considering the tested-lens limitations.
 7. Use `Focus Test` only after the single-step path is stable.
 8. Read `Status` for score, timing, blocking reason, task result, and `lens_focus()` diagnostics.

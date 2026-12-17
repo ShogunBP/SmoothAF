@@ -9,7 +9,6 @@
 *.obj
 *.exe
 *.panic
-/*.log
 /*.tmp
 /*.temp
 /*.bak
@@ -22,15 +21,17 @@
 hgstamp
 hgdiff.tmp
 
-# Local release staging and build directories
-/artifacts/
+# Local release staging and build directories (track only VERSION and final authorized versions)
+/artifacts/*
+!/artifacts/VERSION
+!/artifacts/versions/
+!/artifacts/versions/**
 /build/
 /dist/
 /out/
 /release/
 /tmp/
 /temp/
-/logs/
 
 # Local agent configuration and worktrees
 /.claude/
@@ -52,6 +53,7 @@ hgdiff.tmp
 /docs/internal/
 /docs/_internal/
 /docs/tmp/
+/docs/dev/
 
 # Python
 __pycache__/

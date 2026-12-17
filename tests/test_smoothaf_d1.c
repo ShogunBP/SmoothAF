@@ -117,13 +117,13 @@ static void test_exclusion_matrix(void)
           reason == SMOOTHAF_D1_REJECT_BUSY, "measurement producer blocks D1");
     smoothaf_d1_gate_end(&gate, SMOOTHAF_D1_OWNER_MEASUREMENT);
 
-    smoothaf_d1_gate_signal_stop(&gate, 0);
+    smoothaf_d1_gate_signal_stop(&gate);
     CHECK(!smoothaf_d1_gate_acquire(&gate, &reason) &&
-          reason == SMOOTHAF_D1_REJECT_STOP_PANIC, "STOP blocks D1");
+          reason == SMOOTHAF_D1_REJECT_STOP, "STOP blocks D1");
     smoothaf_d1_gate_clear_stop(&gate);
-    smoothaf_d1_gate_signal_stop(&gate, 1);
+    smoothaf_d1_gate_signal_stop(&gate);
     CHECK(!smoothaf_d1_gate_acquire(&gate, &reason) &&
-          reason == SMOOTHAF_D1_REJECT_STOP_PANIC, "PANIC blocks D1");
+          reason == SMOOTHAF_D1_REJECT_STOP, "STOP remains latched until cleared");
     CHECK(lock_calls == unlock_calls, "gate lock is released on every path");
 }
 
@@ -183,6 +183,45 @@ static void test_series_identity_and_limit(void)
           "complete lossless series is normal");
 }
 
+static void test_complete_collection_with_telemetry_drops(void)
+{
+    struct smoothaf_d1_gate gate;
+    struct smoothaf_d1_series series;
+    struct smoothaf_d1_context context;
+    int reason = 0;
+    unsigned int i;
+
+    reset_mocks();
+    smoothaf_d1_context_clear(&context);
+    smoothaf_d1_copy_text(context.scene, sizeof(context.scene), "drop-test");
+    smoothaf_d1_copy_text(context.build_id, sizeof(context.build_id), "drop-build");
+    publish_result = SMOOTHAF_D1_PUBLISH_DROP;
+    smoothaf_d1_gate_init(&gate, mock_lock, mock_unlock, 0);
+    CHECK(smoothaf_d1_series_start(&series, &gate, 20, 4000,
+                                   SMOOTHAF_D1_MAX_SAMPLES, &context,
+                                   publish_start, publish_context,
+                                   publish_context_aux, publish_sample,
+                                   publish_end, 0, &reason),
+          "complete D1 collection starts while telemetry drops");
+    for (i = 0; i < SMOOTHAF_D1_MAX_SAMPLES; ++i)
+        CHECK(smoothaf_d1_series_record(&series, i, 4100u + i,
+                                        (int32_t)(100 + i),
+                                        SMOOTHAF_D1_OWNER_D1),
+              "all 30 samples remain collectable when telemetry drops");
+    CHECK(series.produced == SMOOTHAF_D1_MAX_SAMPLES &&
+          series.dropped_count > 0 && !series.integrity &&
+          series.collection_integrity,
+          "telemetry loss is counted without corrupting collection integrity");
+    publish_result = SMOOTHAF_D1_PUBLISH_OK;
+    CHECK(smoothaf_d1_series_finish(&series, SMOOTHAF_D1_STATUS_NORMAL, 5000),
+          "complete collection finishes after telemetry recovery");
+    CHECK(series.status == SMOOTHAF_D1_STATUS_NORMAL,
+          "30/30 collection remains normal despite best-effort publication drops");
+    CHECK(series.start_drops == 1 && series.context_drops == 1 &&
+          series.context_aux_drops == 1 && series.sample_drops == 30,
+          "publication loss counters identify each dropped D1 event class");
+}
+
 static void test_cancel_and_publish_loss(void)
 {
     struct smoothaf_d1_gate gate;
@@ -197,7 +236,7 @@ static void test_cancel_and_publish_loss(void)
     CHECK(!series.integrity && series.dropped_count == 1,
           "start drop invalidates integrity and is counted");
     publish_result = SMOOTHAF_D1_PUBLISH_OK;
-    smoothaf_d1_gate_signal_stop(&gate, 0);
+    smoothaf_d1_gate_signal_stop(&gate);
     CHECK(!smoothaf_d1_series_record(&series, 0, 3100, 22, SMOOTHAF_D1_OWNER_D1),
           "STOP cancels before another sample");
     CHECK(series.status == SMOOTHAF_D1_STATUS_CANCELLED &&
@@ -210,6 +249,7 @@ int main(void)
     reset_mocks();
     test_exclusion_matrix();
     test_series_identity_and_limit();
+    test_complete_collection_with_telemetry_drops();
     test_cancel_and_publish_loss();
     if (failures) {
         printf("SmoothAF D1 tests failed: %d\n", failures);

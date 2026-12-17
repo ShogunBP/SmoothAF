@@ -97,13 +97,9 @@ static inline void smoothaf_recovery_init(struct smoothaf_recovery *recovery)
     recovery->last_score_valid = 0;
 }
 
-static inline int smoothaf_recovery_should_start(int enabled, int score,
-                                                  int movie_active,
-                                                  int explicitly_enabled)
+static inline int smoothaf_recovery_should_start(int enabled, int score)
 {
-    /* Movie is disabled by default; an explicit opt-in is required even when
-     * the monitor reports a low-confidence/far-focus score. */
-    return enabled && (!movie_active || explicitly_enabled) && score >= 0 &&
+    return enabled && score >= 0 &&
            score < SMOOTHAF_RECOVERY_TRIGGER_SCORE;
 }
 

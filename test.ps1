@@ -45,7 +45,7 @@ if (-not $?) {
 }
 
 # 5. Backup do artefato anterior
-$artifact = Join-Path $project "artifacts\v0.8\smoothaf.mo"
+$artifact = Join-Path $project "artifacts\versions\v0.8\smoothaf.mo"
 
 if (Test-Path $artifact) {
     $backup = "$artifact.pre-ram-restore-$(Get-Date -Format 'yyyyMMdd-HHmmss')"

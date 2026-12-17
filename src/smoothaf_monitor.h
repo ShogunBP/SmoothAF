@@ -6,12 +6,21 @@
 #include "smoothaf_algorithm.h"
 #include "smoothaf_direction.h"
 #include "smoothaf_recovery.h"
+#include "smoothaf_stage.h"
 
+/* Indices 0..3 are historical persisted values and must not be remapped. */
 #define SMOOTHAF_MONITOR_INTERVAL_1000 0
 #define SMOOTHAF_MONITOR_INTERVAL_500  1
 #define SMOOTHAF_MONITOR_INTERVAL_250  2
 #define SMOOTHAF_MONITOR_INTERVAL_100  3
+#define SMOOTHAF_MONITOR_INTERVAL_75   4
+#define SMOOTHAF_MONITOR_INTERVAL_50   5
 #define SMOOTHAF_MONITOR_INTERVAL_DEFAULT SMOOTHAF_MONITOR_INTERVAL_500
+
+#define SMOOTHAF_POST_MOVE_SETTLE_50   0
+#define SMOOTHAF_POST_MOVE_SETTLE_80   1
+#define SMOOTHAF_POST_MOVE_SETTLE_120  2
+#define SMOOTHAF_POST_MOVE_SETTLE_DEFAULT SMOOTHAF_POST_MOVE_SETTLE_120
 
 #define SMOOTHAF_MONITOR_IDLE          0
 #define SMOOTHAF_MONITOR_MONITORING    1
@@ -52,6 +61,23 @@
 #define SMOOTHAF_VLOG_AF_ACTIVE           2
 #define SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS 3
 
+/* Operation policy is independent from AF Mode.  AF Mode retains the
+ * historical execution permissions; this policy only decides whether the
+ * monitor may create a new episode without an explicit Start AF request. */
+#define SMOOTHAF_OPERATION_AUTO           0
+#define SMOOTHAF_OPERATION_EPISODE        1
+
+static inline int smoothaf_operation_mode_normalize(int mode)
+{
+    return mode == SMOOTHAF_OPERATION_EPISODE
+         ? SMOOTHAF_OPERATION_EPISODE : SMOOTHAF_OPERATION_AUTO;
+}
+
+static inline int smoothaf_operation_allows_automatic_episode(int mode)
+{
+    return smoothaf_operation_mode_normalize(mode) == SMOOTHAF_OPERATION_AUTO;
+}
+
 #define SMOOTHAF_VLOG_AF_WAITING   0
 #define SMOOTHAF_VLOG_AF_PROBING   1
 #define SMOOTHAF_VLOG_AF_SETTLING  2
@@ -62,7 +88,7 @@
 /* The menu limit applies to the selected algorithm.  AUTO is a bounded
  * pre-search and has its own allowance; the sum remains capped absolutely. */
 #define SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT 4
-#define SMOOTHAF_VLOG_AF_MAX_COMMANDS   12
+#define SMOOTHAF_VLOG_AF_MAX_COMMANDS   16
 #define SMOOTHAF_VLOG_AF_MAX_RECOVERY_COMMANDS SMOOTHAF_RECOVERY_MAX_COMMANDS
 #define SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS \
     (SMOOTHAF_VLOG_AF_MAX_COMMANDS + SMOOTHAF_AUTO_MAX_COMMANDS + \
@@ -73,6 +99,10 @@
 #define SMOOTHAF_VLOG_AF_MAX_CONSECUTIVE_FAILURES 2
 #define SMOOTHAF_VLOG_AF_MAX_NEUTRAL_LIMIT_STREAK 3
 #define SMOOTHAF_VLOG_AF_NEUTRAL_BACKOFF_MS 2000
+/* Adaptive SEARCHING needs a terminal boundary even when every sample stays
+ * inside the deadband.  This is deliberately the existing bounded neutral
+ * streak, not a new movement or timing budget. */
+#define SMOOTHAF_VLOG_AF_MAX_ADAPTIVE_NO_PROGRESS 3
 #define SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT 1
 
 /* Initial acquisition is bounded per provisional epoch and per manual arm.
@@ -80,6 +110,7 @@
  * series remains capped so a flat or low-texture scene cannot hunt forever. */
 #define SMOOTHAF_VLOG_AF_MAX_ACQUISITION_ATTEMPTS 3
 #define SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS 8
+#define SMOOTHAF_VLOG_AF_MAX_PASSIVE_REACQUIRE 3
 #define SMOOTHAF_VLOG_AF_ACQUIRE_BACKOFF_MS 2000
 
 #define SMOOTHAF_VLOG_AF_RESULT_NONE             0
@@ -114,8 +145,8 @@
 #define SMOOTHAF_VLOG_AF_BLOCK_SAFETY_GATE      9
 #define SMOOTHAF_VLOG_AF_BLOCK_DEADLINE         10
 
-/* Why a persistent ACTIVE CONTINUOUS session cannot start its next bounded
- * episode.  These values describe eligibility, not command safety limits. */
+/* Why a persistent AUTO session cannot start its next bounded episode.  These
+ * values describe eligibility, not command safety limits. */
 #define SMOOTHAF_VLOG_AF_NEXT_BLOCK_NONE          0
 #define SMOOTHAF_VLOG_AF_NEXT_BLOCK_MODE          1
 #define SMOOTHAF_VLOG_AF_NEXT_BLOCK_DISABLED      2
@@ -166,6 +197,8 @@ static inline const char *smoothaf_vlog_af_block_name(int reason)
     }
 }
 
+/* Historical default; production selects the independent persisted settle
+ * setting through smoothaf_post_move_settle_ms(). */
 #define SMOOTHAF_VLOG_AF_SETTLE_MS      120
 /* Experimental time guard, not a frame counter. Allow one nominal 24p
  * frame after a synchronous drive, then recheck an ambiguous reading. */
@@ -236,26 +269,45 @@ static inline int smoothaf_movie_recording_observe(
     return 2;
 }
 
-/* Movie Active is an explicitly authorized experiment.  It is deliberately
- * limited to normal H.264 Movie recording; RAW/custom remain blocked. */
-static inline int smoothaf_movie_active_recording_allowed(
-    int mode, int experimental, int liveview, int movie,
-    int recording_h264, int recording_custom, int recording_raw)
+#define SMOOTHAF_MOVIE_RECORDING_ACTION_NONE       0
+#define SMOOTHAF_MOVIE_RECORDING_ACTION_START_AUTO 1
+#define SMOOTHAF_MOVIE_RECORDING_ACTION_REJECT     2
+#define SMOOTHAF_MOVIE_RECORDING_ACTION_STOP_AUTO  3
+
+/* The recording edge owns one transition only.  In particular, REC-ON starts
+ * AUTO; it must not immediately run the REC-OFF stop path after admission. */
+static inline int smoothaf_movie_recording_edge_action(
+    int edge, int recording_class)
 {
-    return experimental &&
-           (mode == SMOOTHAF_VLOG_AF_ACTIVE ||
-            mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) && liveview && movie &&
-           recording_h264 && !recording_custom && !recording_raw;
+    if (edge == 1)
+        return recording_class == SMOOTHAF_MOVIE_RECORDING_H264
+             ? SMOOTHAF_MOVIE_RECORDING_ACTION_START_AUTO
+             : SMOOTHAF_MOVIE_RECORDING_ACTION_REJECT;
+    if (edge == 2) return SMOOTHAF_MOVIE_RECORDING_ACTION_STOP_AUTO;
+    return SMOOTHAF_MOVIE_RECORDING_ACTION_NONE;
 }
 
-static inline int smoothaf_movie_active_gate_allowed(
-    int mode, int experimental, int liveview, int movie,
+/* Physical movement in Movie is authorized in LiveView Movie standby or normal
+ * H.264 recording. REC is not itself a movement requirement; RAW/custom remain
+ * fail-closed and the caller still applies competing-controller exclusions. */
+static inline int smoothaf_movie_recording_allowed(
+    int mode, int liveview, int movie,
+    int recording_h264, int recording_custom, int recording_raw)
+{
+    (void)recording_h264;
+    return (mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+            mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) && liveview && movie &&
+           !recording_custom && !recording_raw;
+}
+
+static inline int smoothaf_movie_gate_allowed(
+    int mode, int liveview, int movie,
     int recording_h264, int recording_custom, int recording_raw, int cancelled,
     int manual_focus, int continuous_af, int follow_focus,
     int rack_focus, int focus_stack)
 {
-    return smoothaf_movie_active_recording_allowed(
-               mode, experimental, liveview, movie, recording_h264,
+    return smoothaf_movie_recording_allowed(
+               mode, liveview, movie, recording_h264,
                recording_custom, recording_raw) && !cancelled &&
            !manual_focus && !continuous_af && !follow_focus &&
            !rack_focus && !focus_stack;
@@ -268,6 +320,20 @@ static inline int smoothaf_movie_dry_run_recording_allowed(
 {
     return mode == SMOOTHAF_VLOG_AF_DRY_RUN && liveview && movie &&
            recording_h264 && !recording_custom && !recording_raw;
+}
+
+/* Stationary diagnostics do not need the physical-movement authorization used
+ * by ACTIVE.  Permit normal Movie standby or H.264 Movie recording; custom/RAW
+ * remain fail-closed.  The caller still applies cancellation and competing-
+ * controller exclusions before reading VRAM. */
+static inline int smoothaf_movie_diagnostic_measurement_allowed(
+    int liveview, int movie, int recording_h264,
+    int recording_custom, int recording_raw)
+{
+    /* recording_h264 is retained in the seam to make the REC-ON case explicit;
+     * false means Movie standby when custom/RAW are also false. */
+    (void)recording_h264;
+    return liveview && movie && !recording_custom && !recording_raw;
 }
 
 static inline int smoothaf_movie_dry_run_gate_allowed(
@@ -386,6 +452,10 @@ struct smoothaf_vlog_af
     int fast_tracking;
     int controller_initialized;
     int controller_step;
+    /* Vlog Step is captured when an episode is configured.  Menu edits are
+     * therefore safe-boundary changes and cannot rewrite a command already
+     * authorized by the current episode. */
+    int episode_step;
     int command_step;
     int controller_action;
     int controller_pending;
@@ -422,9 +492,11 @@ struct smoothaf_vlog_af
     int best;
     uint32_t commands;
     uint32_t reversals;
-    uint32_t session_commands;
+    uint32_t session_commands; /* cumulative telemetry for this monitor session */
+    uint32_t session_commands_at_episode_start; /* admission origin for this episode */
     uint32_t generation;
     uint32_t settle_until_ms;
+    uint32_t post_move_settle_ms;
     uint32_t cooldown_until_ms;
     uint32_t blur_recheck_until_ms;
     uint32_t last_command_ms;
@@ -433,6 +505,10 @@ struct smoothaf_vlog_af
     int neutral_limit_streak;
     int safety_paused;
     int continuous_armed;
+    /* AUTO consent for AF ACTIVE as well as ACTIVE CONTINUOUS.  This is
+     * separate from `armed`: consent survives a bounded terminal episode,
+     * while `armed` means that one executable episode is in flight. */
+    int automatic_rearm_armed;
     uint32_t episodes_completed;
     int wait_for_blur_clear;
     int cooldown_next_episode;
@@ -440,7 +516,7 @@ struct smoothaf_vlog_af
     int awaiting_result;
     /* Bounded acquisition series per provisional-reference epoch.  The epoch
      * identifies the scene, the attempt counter bounds retries, and the
-     * session counter bounds a whole manual arm. */
+     * session counter remains telemetry for the current monitoring session. */
     int acquisition_epoch;
     int acquisition_attempts;
     int session_acquisitions;
@@ -467,12 +543,86 @@ struct smoothaf_vlog_af
     uint32_t total_settle_ms;
     uint32_t total_sample_wait_ms;
     uint32_t lens_calls;
+    uint32_t lens_attempts;
+    uint32_t lens_returns;
+    uint32_t lens_successes;
+    uint32_t lens_failures;
+    uint32_t last_lens_duration_ms;
+    uint32_t max_lens_duration_ms;
     uint32_t last_result_ms;
     uint32_t last_lens_start_ms;
     uint32_t last_lens_end_ms;
     uint32_t last_feedback_ms;
     uint32_t last_settle_start_ms;
     uint32_t last_sample_ms;
+    uint32_t command_interval_count;
+    uint32_t total_command_interval_ms;
+    uint32_t last_command_interval_ms;
+    uint32_t min_command_interval_ms;
+    uint32_t max_command_interval_ms;
+    uint32_t decision_calls;
+    uint32_t total_decision_ms;
+    uint32_t last_decision_ms;
+    uint32_t max_decision_ms;
+    /* Adaptive stage history is episode-local.  It is deliberately separate
+     * from the legacy score fields so Adaptive Step OFF cannot alter the old
+     * controller path. */
+    int adaptive_enabled;
+    int adaptive_stage;
+    int adaptive_previous_stage;
+    int adaptive_trend;
+    int adaptive_previous_trend;
+    int adaptive_confidence;
+    int adaptive_texture_valid;
+    int adaptive_blur_confirmed;
+    int adaptive_overshoot;
+    int adaptive_movements;
+    /* The configured value is retained for diagnostics; the snapshot is copied
+     * at episode configuration and is the only value used by the gates. */
+    int adaptive_budget_configured;
+    int adaptive_budget_snapshot;
+    /* Compatibility names retained for existing producer/log seams. */
+    int adaptive_extreme_budget;
+    int adaptive_command_budget;
+    int adaptive_extreme_travel;
+    int adaptive_requested_extreme_travel;
+    struct smoothaf_stage_travel adaptive_travel;
+    /* Requested values are retained for diagnostics; effective values are the
+     * only magnitudes that may reach lens_focus(). */
+    int adaptive_requested_initial_step;
+    int adaptive_requested_medium_step;
+    int adaptive_requested_fine_step;
+    int adaptive_initial_step;
+    int adaptive_medium_step;
+    int adaptive_fine_step;
+    int adaptive_passive_reacquires;
+    int adaptive_passive_measurement;
+    int classic_hold_passive_measurement;
+    int classic_hold_enabled;
+    int adaptive_no_progress;
+    /* Classic HOLD is independent of Adaptive Stages and is active only for
+     * Current Vlog with Adaptive OFF. */
+    int classic_hold_lifecycle;
+    int classic_hold_confirmations;
+    int classic_hold_loss_observations;
+    int classic_hold_candidate_score;
+    /* Current Vlog Adaptive Stages confirmation lifecycle.  These fields are
+     * inert for Adaptive OFF, Adaptive HC and Normal AF. */
+    int adaptive_lifecycle;
+    int adaptive_confirmations;
+    int adaptive_loss_observations;
+    int adaptive_candidate_score;
+    int adaptive_candidate_position;
+    int adaptive_candidate_trend;
+    int adaptive_candidate_stable;
+    int adaptive_candidate_texture;
+    int adaptive_candidate_confidence;
+    int adaptive_reacquire_reason;
+    int adaptive_last_logged_enabled;
+    int adaptive_last_logged_lifecycle;
+    int adaptive_last_logged_stage;
+    int adaptive_last_logged_step;
+    int adaptive_last_logged_budget;
     struct smoothaf_recovery recovery;
 };
 
@@ -533,14 +683,238 @@ static inline void smoothaf_vlog_af_auto_observe_mean(
         af->auto_probe_lighting_valid = 0;
 }
 
+static inline int smoothaf_vlog_af_adaptive_stages_active(
+    const struct smoothaf_vlog_af *af)
+{
+    return af->adaptive_enabled &&
+           af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG;
+}
+
+static inline int smoothaf_vlog_af_classic_hold_active(
+    const struct smoothaf_vlog_af *af)
+{
+    return af->classic_hold_enabled &&
+           (af->mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+            af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) &&
+           af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
+           !af->adaptive_enabled;
+}
+
+static inline int smoothaf_vlog_af_classic_hold_searching(
+    const struct smoothaf_vlog_af *af)
+{
+    return smoothaf_vlog_af_classic_hold_active(af) &&
+           af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_SEARCHING;
+}
+
+/* Classic candidate/confirmation lifecycle.  It is passive by construction:
+ * the caller must provide a valid stationary observation before HOLD is
+ * entered or released. */
+static inline int smoothaf_vlog_af_classic_hold_result(
+    struct smoothaf_vlog_af *af, int score)
+{
+    int deadband;
+    if (!smoothaf_vlog_af_classic_hold_active(af)) return 0;
+    deadband = smoothaf_vlog_af_deadband(af->best);
+    if (af->classic_hold_lifecycle != SMOOTHAF_CLASSIC_HOLD_SEARCHING ||
+        af->commands == 0 ||
+        score + deadband < af->best ||
+        af->best <= af->initial_score + smoothaf_vlog_af_deadband(af->initial_score))
+        return 0;
+    af->previous_score = score;
+    af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_CANDIDATE;
+    af->classic_hold_confirmations = 0;
+    af->classic_hold_loss_observations = 0;
+    af->classic_hold_candidate_score = score;
+    af->state = SMOOTHAF_VLOG_AF_PROBING;
+    af->episode_result = SMOOTHAF_VLOG_AF_RESULT_NO_IMPROVEMENT;
+    return 1;
+}
+
+static inline int smoothaf_vlog_af_classic_hold_observe(
+    struct smoothaf_vlog_af *af, int score, int confidence,
+    int texture, int stable)
+{
+    int deadband;
+    int consistent;
+    if (!smoothaf_vlog_af_classic_hold_active(af)) return 0;
+    deadband = smoothaf_vlog_af_deadband(af->classic_hold_candidate_score);
+    consistent = confidence && texture && stable &&
+                 score + deadband >= af->classic_hold_candidate_score &&
+                 score <= af->classic_hold_candidate_score + deadband;
+    if (af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CANDIDATE)
+    {
+        if (!consistent)
+        {
+            af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_REACQUIRE;
+            af->classic_hold_confirmations = 0;
+            af->classic_hold_loss_observations = 0;
+            return 0;
+        }
+        if (af->classic_hold_confirmations != INT32_MAX)
+            af->classic_hold_confirmations++;
+        if (af->classic_hold_confirmations >=
+            SMOOTHAF_CLASSIC_HOLD_CONFIRMATIONS_REQUIRED)
+        {
+            af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_CONVERGED;
+            af->classic_hold_loss_observations = 0;
+            af->episode_result = SMOOTHAF_VLOG_AF_RESULT_CONVERGED;
+            af->state = SMOOTHAF_VLOG_AF_WAITING;
+            return 1;
+        }
+        return 0;
+    }
+    if (af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED)
+    {
+        if (consistent)
+        {
+            af->classic_hold_loss_observations = 0;
+            return 1;
+        }
+        if (af->classic_hold_loss_observations != INT32_MAX)
+            af->classic_hold_loss_observations++;
+        if (af->classic_hold_loss_observations >=
+            SMOOTHAF_CLASSIC_HOLD_LOSS_OBSERVATIONS_REQUIRED)
+        {
+            af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_REACQUIRE;
+            af->classic_hold_confirmations = 0;
+            return 0;
+        }
+        return 1;
+    }
+    if (af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_REACQUIRE &&
+        consistent)
+    {
+        af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_SEARCHING;
+        af->classic_hold_loss_observations = 0;
+    }
+    return 0;
+}
+
+/* A candidate is created only at a usable local plateau near the logical best.
+ * An absolute score, or a single negative sample, is never enough. */
+static inline int smoothaf_vlog_af_adaptive_candidate_begin(
+    struct smoothaf_vlog_af *af, int score, int trend)
+{
+    int deadband;
+    if (!smoothaf_vlog_af_adaptive_stages_active(af)) return 0;
+    if (af->adaptive_lifecycle != SMOOTHAF_ADAPTIVE_SEARCHING) return 0;
+    deadband = smoothaf_vlog_af_deadband(af->best);
+    if (af->adaptive_movements <= 0 || score + deadband < af->best ||
+        af->best <= af->initial_score + smoothaf_vlog_af_deadband(af->initial_score))
+        return 0;
+    if (trend < -deadband || trend > deadband) return 0;
+    af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_CANDIDATE;
+    af->adaptive_confirmations = 0;
+    af->adaptive_loss_observations = 0;
+    af->adaptive_candidate_score = score;
+    af->adaptive_candidate_position = af->current_position;
+    af->adaptive_candidate_trend = trend;
+    af->adaptive_candidate_stable = 0;
+    af->adaptive_candidate_texture = 0;
+    af->adaptive_candidate_confidence = 0;
+    af->adaptive_stage = SMOOTHAF_STAGE_HOLD;
+    return 1;
+}
+
+/* Consume a stationary observation.  The caller owns settle timing and must
+ * call this only after a post-settle sample; this function never moves a lens. */
+static inline int smoothaf_vlog_af_adaptive_observe(
+    struct smoothaf_vlog_af *af, int score, int confidence, int texture,
+    int stable)
+{
+    int deadband;
+    int consistent;
+    if (!smoothaf_vlog_af_adaptive_stages_active(af)) return 0;
+    deadband = smoothaf_vlog_af_deadband(af->adaptive_candidate_score);
+    consistent = confidence && texture && stable &&
+                 score + deadband >= af->adaptive_candidate_score &&
+                 score <= af->adaptive_candidate_score + deadband;
+    af->adaptive_trend = score - af->adaptive_candidate_score;
+    af->adaptive_confidence = confidence ? 1 : 0;
+    af->adaptive_texture_valid = texture ? 1 : 0;
+    if (af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CANDIDATE)
+    {
+        if (!consistent)
+        {
+            af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_REACQUIRE;
+            af->adaptive_confirmations = 0;
+            af->adaptive_stage = confidence && texture
+                                ? SMOOTHAF_STAGE_FINE
+                                : SMOOTHAF_STAGE_REACQUIRE;
+            af->adaptive_reacquire_reason = 1; /* inconsistent candidate */
+            return 0;
+        }
+        af->adaptive_candidate_stable = 1;
+        af->adaptive_candidate_texture = 1;
+        af->adaptive_candidate_confidence = 1;
+        if (af->adaptive_confirmations != INT32_MAX)
+            af->adaptive_confirmations++;
+        if (af->adaptive_confirmations >=
+            SMOOTHAF_ADAPTIVE_CONFIRMATIONS_REQUIRED)
+        {
+            af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_CONVERGED;
+            af->adaptive_stage = SMOOTHAF_STAGE_HOLD;
+            af->adaptive_loss_observations = 0;
+            af->episode_result = SMOOTHAF_VLOG_AF_RESULT_CONVERGED;
+            return 1;
+        }
+        return 0;
+    }
+    if (af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_REACQUIRE)
+    {
+        /* A usable stationary sample reopens search; the next decision may
+         * choose FINE/MEDIUM, while low-texture samples remain passive. */
+        if (confidence && texture && stable)
+        {
+            af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_SEARCHING;
+            af->adaptive_stage = SMOOTHAF_STAGE_FINE;
+            af->adaptive_loss_observations = 0;
+            return 0;
+        }
+        return 0;
+    }
+    if (af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CONVERGED)
+    {
+        if (consistent)
+        {
+            af->adaptive_loss_observations = 0;
+            af->adaptive_stage = SMOOTHAF_STAGE_HOLD;
+            return 1;
+        }
+        if (af->adaptive_loss_observations != INT32_MAX)
+            af->adaptive_loss_observations++;
+        /* One noisy or low-texture sample does not abandon a confirmed focus. */
+        if (af->adaptive_loss_observations >=
+            SMOOTHAF_ADAPTIVE_LOSS_OBSERVATIONS_REQUIRED)
+        {
+            af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_REACQUIRE;
+            af->adaptive_confirmations = 0;
+            af->adaptive_stage = confidence && texture
+                                ? SMOOTHAF_STAGE_FINE
+                                : SMOOTHAF_STAGE_REACQUIRE;
+            af->adaptive_reacquire_reason = confidence && texture ? 2 : 3;
+            return 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+
 static inline uint32_t smoothaf_vlog_af_episode_command_limit(
     const struct smoothaf_vlog_af *af)
 {
-    uint32_t algorithm = af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
-                       ? af->algorithm_command_limit
-                       : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
-                          ? (uint32_t)af->episode_limit
-                          : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT);
+    uint32_t algorithm = af->adaptive_enabled &&
+                         af->adaptive_budget_snapshot >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                         af->adaptive_budget_snapshot <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
+                       ? (uint32_t)af->adaptive_budget_snapshot
+                       : (af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                          af->algorithm_command_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
+                          ? af->algorithm_command_limit
+                          : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                             af->episode_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
+                             ? (uint32_t)af->episode_limit
+                             : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT));
     uint32_t probe = af->auto_probe_enabled ? SMOOTHAF_AUTO_MAX_COMMANDS : 0;
     uint32_t recovery = af->recovery_reserved_commands
                       ? SMOOTHAF_RECOVERY_MAX_COMMANDS : 0;
@@ -558,11 +932,17 @@ static inline uint32_t smoothaf_vlog_af_algorithm_commands_used(
 static inline uint32_t smoothaf_vlog_af_session_command_limit_for(
     const struct smoothaf_vlog_af *af, int auto_probe_enabled)
 {
-    uint32_t limit = af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
-                   ? af->algorithm_command_limit
-                   : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
-                      ? (uint32_t)af->episode_limit
-                      : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT);
+    uint32_t limit = af->adaptive_enabled &&
+                     af->adaptive_budget_snapshot >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                     af->adaptive_budget_snapshot <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
+                   ? (uint32_t)af->adaptive_budget_snapshot
+                   : (af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                      af->algorithm_command_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
+                      ? af->algorithm_command_limit
+                      : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                         af->episode_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
+                         ? (uint32_t)af->episode_limit
+                         : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT));
     if (auto_probe_enabled) limit += SMOOTHAF_AUTO_MAX_COMMANDS;
     if (af->recovery_reserved_commands) limit += SMOOTHAF_RECOVERY_MAX_COMMANDS;
     return limit <= SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS
@@ -576,12 +956,32 @@ static inline uint32_t smoothaf_vlog_af_session_command_limit(
                                                        af->auto_probe_enabled);
 }
 
+/* session_commands is retained as lifetime telemetry.  Admission is scoped to
+ * the current episode so a completed attempt cannot consume authorization for
+ * every later attempt in the same monitoring session. */
+static inline uint32_t smoothaf_vlog_af_session_commands_used(
+    const struct smoothaf_vlog_af *af)
+{
+    if (af->session_commands < af->session_commands_at_episode_start)
+        return 0;
+    return af->session_commands - af->session_commands_at_episode_start;
+}
+
 static inline uint32_t smoothaf_vlog_af_algorithm_command_limit(
     const struct smoothaf_vlog_af *af)
 {
-    return af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+    /* Adaptive acquisition owns an explicit local budget.  Legacy and all
+     * non-adaptive paths continue to use the historical menu limit. */
+    if (af->adaptive_enabled && af->adaptive_budget_snapshot >=
+        SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT)
+        return af->adaptive_budget_snapshot <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
+             ? (uint32_t)af->adaptive_budget_snapshot
+             : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT;
+    return af->algorithm_command_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+           af->algorithm_command_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
          ? af->algorithm_command_limit
-         : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+         : (af->episode_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+            af->episode_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
             ? (uint32_t)af->episode_limit
             : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT);
 }
@@ -692,25 +1092,36 @@ static inline int smoothaf_vlog_af_auto_on_score(
     return 0;
 }
 
-static inline int smoothaf_vlog_af_should_start_continuous(
+static inline int smoothaf_vlog_af_should_start_automatic(
     const struct smoothaf_vlog_af *af, int monitor_state, int mode,
     int enabled)
 {
-    return mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && enabled &&
-           af->continuous_armed && !af->armed && !af->safety_paused &&
+    return (mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+            mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) && enabled &&
+           af->automatic_rearm_armed && !af->armed && !af->safety_paused &&
            !af->wait_for_blur_clear &&
            monitor_state == SMOOTHAF_MONITOR_POSSIBLE_BLUR;
 }
 
-static inline int smoothaf_vlog_af_should_resume_continuous(
+static inline int smoothaf_vlog_af_should_start_continuous(
+    const struct smoothaf_vlog_af *af, int monitor_state, int mode,
+    int enabled)
+{
+    return mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
+           af->continuous_armed &&
+           smoothaf_vlog_af_should_start_automatic(af, monitor_state, mode, enabled);
+}
+
+static inline int smoothaf_vlog_af_should_resume_automatic(
     const struct smoothaf_vlog_af *af, int monitor_state, int mode, int enabled,
     uint32_t now)
 {
     /* The recheck deadline is the explicit exception to the blur-clear latch:
      * persistent blur may be retried after cooldown without requiring a
-     * transient STABLE sample.  All other start gates remain mandatory. */
-    return mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && enabled &&
-           af->continuous_armed && !af->armed && !af->safety_paused &&
+     * transient STABLE sample. */
+    return (mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+            mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) && enabled &&
+           af->automatic_rearm_armed && !af->armed && !af->safety_paused &&
            monitor_state == SMOOTHAF_MONITOR_POSSIBLE_BLUR &&
            (!af->cooldown_next_episode ||
             (int32_t)(now - af->cooldown_until_ms) >= 0) &&
@@ -718,15 +1129,28 @@ static inline int smoothaf_vlog_af_should_resume_continuous(
             (int32_t)(now - af->blur_recheck_until_ms) >= 0);
 }
 
+static inline int smoothaf_vlog_af_should_resume_continuous(
+    const struct smoothaf_vlog_af *af, int monitor_state, int mode, int enabled,
+    uint32_t now)
+{
+    return mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed &&
+           smoothaf_vlog_af_should_resume_automatic(
+               af, monitor_state, mode, enabled, now);
+}
+
 /* Initial acquisition is a separate, explicitly bounded authorization.  It is
  * consumed once per provisional-reference epoch, so the same unfocused scene
  * cannot generate an unlimited sequence of lens commands. */
-static inline int smoothaf_vlog_af_should_acquire_continuous(
+static inline int smoothaf_vlog_af_should_acquire_automatic(
     const struct smoothaf_vlog_af *af, int reference_state, int reference_epoch,
     int mode, int enabled, uint32_t now)
 {
-    if (mode != SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) return 0;
-    if (!enabled || !af->continuous_armed) return 0;
+    if (mode != SMOOTHAF_VLOG_AF_ACTIVE &&
+        mode != SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) return 0;
+    if (!enabled ||
+        (!af->automatic_rearm_armed &&
+         !(mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed)))
+        return 0;
     if (af->armed || af->safety_paused) return 0;
     if (reference_state != SMOOTHAF_MONITOR_REF_PROVISIONAL) return 0;
     if (af->session_acquisitions >= SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS)
@@ -741,11 +1165,23 @@ static inline int smoothaf_vlog_af_should_acquire_continuous(
     return 1;
 }
 
+static inline int smoothaf_vlog_af_should_acquire_continuous(
+    const struct smoothaf_vlog_af *af, int reference_state, int reference_epoch,
+    int mode, int enabled, uint32_t now)
+{
+    return mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
+           af->continuous_armed &&
+           smoothaf_vlog_af_should_acquire_automatic(
+               af, reference_state, reference_epoch, mode, enabled, now);
+}
+
 static inline void smoothaf_vlog_af_begin_acquisition(
     struct smoothaf_vlog_af *af, int reference_epoch)
 {
     if (af->acquisition_epoch != reference_epoch)
+    {
         af->acquisition_attempts = 0;
+    }
     af->acquisition_epoch = reference_epoch;
     if (af->acquisition_attempts != INT32_MAX) af->acquisition_attempts++;
     if (af->session_acquisitions != INT32_MAX) af->session_acquisitions++;
@@ -771,6 +1207,34 @@ static inline int smoothaf_vlog_af_acquisition_exhausted(
             af->session_acquisitions >= SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS);
 }
 
+/* After a bounded provisional series is exhausted, require one fresh valid
+ * observation before opening a new reference epoch.  The session cap is a
+ * bounded series cap, not a permanent lock: valid stationary evidence is the
+ * only event allowed to establish a new bounded series. */
+static inline int smoothaf_vlog_af_should_recalibrate_provisional(
+    const struct smoothaf_vlog_af *af, int monitor_state, int reference_state,
+    int reference_epoch, int sample_valid, int sample_confident)
+{
+    return sample_valid && sample_confident &&
+           monitor_state == SMOOTHAF_MONITOR_STABLE &&
+           reference_state == SMOOTHAF_MONITOR_REF_PROVISIONAL &&
+           smoothaf_vlog_af_acquisition_exhausted(
+               af, reference_state, reference_epoch);
+}
+
+/* A fresh valid observation opens a new safety-bounded acquisition series.  It
+ * clears only acquisition authorization history; it does not arm an episode,
+ * bypass Enable/STOP/safety gates, or authorize movement without the next
+ * valid monitor boundary. */
+static inline void smoothaf_vlog_af_rearm_after_valid_observation(
+    struct smoothaf_vlog_af *af)
+{
+    af->acquisition_epoch = -1;
+    af->acquisition_attempts = 0;
+    af->session_acquisitions = 0;
+    af->acquisition_attempt_active = 0;
+}
+
 /* Manual ACTIVE/DRY RUN arming is itself the authorization for one bounded
  * acquisition; the normal command budget still limits every physical move. */
 static inline int smoothaf_vlog_af_should_probe_reference(
@@ -788,10 +1252,13 @@ static inline int smoothaf_vlog_af_next_episode_block_reason_for(
     const struct smoothaf_vlog_af *af, int monitor_state, int reference_state,
     int reference_epoch, int mode, int enabled, uint32_t now)
 {
-    if (mode != SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS)
+    if (mode != SMOOTHAF_VLOG_AF_ACTIVE &&
+        mode != SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS)
         return SMOOTHAF_VLOG_AF_NEXT_BLOCK_MODE;
     if (!enabled) return SMOOTHAF_VLOG_AF_NEXT_BLOCK_DISABLED;
-    if (!af->continuous_armed) return SMOOTHAF_VLOG_AF_NEXT_BLOCK_DISARMED;
+    if (!af->automatic_rearm_armed &&
+        !(mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed))
+        return SMOOTHAF_VLOG_AF_NEXT_BLOCK_DISARMED;
     if (af->safety_paused) return SMOOTHAF_VLOG_AF_NEXT_BLOCK_SAFETY_PAUSED;
     if (af->armed) return SMOOTHAF_VLOG_AF_NEXT_BLOCK_ACTIVE;
     if (reference_state == SMOOTHAF_MONITOR_REF_PROVISIONAL)
@@ -799,8 +1266,6 @@ static inline int smoothaf_vlog_af_next_episode_block_reason_for(
         if (smoothaf_vlog_af_acquisition_exhausted(
                 af, reference_state, reference_epoch))
             return SMOOTHAF_VLOG_AF_NEXT_BLOCK_ACQUIRE_EXHAUSTED;
-        if (monitor_state != SMOOTHAF_MONITOR_STABLE)
-            return SMOOTHAF_VLOG_AF_NEXT_BLOCK_MONITOR;
     }
     else if (reference_state != SMOOTHAF_MONITOR_REF_VALID)
         return SMOOTHAF_VLOG_AF_NEXT_BLOCK_REFERENCE;
@@ -913,6 +1378,7 @@ struct smoothaf_monitor
     int reference_state;
     int reference_reason;
     int reference_epoch;
+    int confidence;
     int transition_pending;
     int previous_state;
     int transition_state;
@@ -926,6 +1392,7 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->fast_tracking = 0;
     af->controller_initialized = 0;
     af->controller_step = 1;
+    af->episode_step = 0;
     af->command_step = 1;
     af->controller_action = 0;
     af->controller_pending = 0;
@@ -956,8 +1423,10 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->commands = 0;
     af->reversals = 0;
     af->session_commands = 0;
+    af->session_commands_at_episode_start = 0;
     af->generation = 0;
     af->settle_until_ms = 0;
+    af->post_move_settle_ms = SMOOTHAF_VLOG_AF_SETTLE_MS;
     af->cooldown_until_ms = 0;
     af->blur_recheck_until_ms = 0;
     af->last_command_ms = 0;
@@ -967,6 +1436,7 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->neutral_limit_streak = 0;
     af->safety_paused = 0;
     af->continuous_armed = 0;
+    af->automatic_rearm_armed = 0;
     af->episodes_completed = 0;
     af->wait_for_blur_clear = 0;
     af->cooldown_next_episode = 0;
@@ -979,6 +1449,7 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->recovery_reserved_commands = 0;
     af->recovery_origin_position = 0;
     af->dry_run_requests = 0;
+    af->adaptive_no_progress = 0;
     af->episode_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
     af->initial_score = 0;
     af->previous_score = 0;
@@ -999,12 +1470,75 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->total_settle_ms = 0;
     af->total_sample_wait_ms = 0;
     af->lens_calls = 0;
+    af->lens_attempts = 0;
+    af->lens_returns = 0;
+    af->lens_successes = 0;
+    af->lens_failures = 0;
+    af->last_lens_duration_ms = 0;
+    af->max_lens_duration_ms = 0;
     af->last_result_ms = 0;
     af->last_lens_start_ms = 0;
     af->last_lens_end_ms = 0;
     af->last_feedback_ms = 0;
     af->last_settle_start_ms = 0;
     af->last_sample_ms = 0;
+    af->command_interval_count = 0;
+    af->total_command_interval_ms = 0;
+    af->last_command_interval_ms = 0;
+    af->min_command_interval_ms = 0;
+    af->max_command_interval_ms = 0;
+    af->decision_calls = 0;
+    af->total_decision_ms = 0;
+    af->last_decision_ms = 0;
+    af->max_decision_ms = 0;
+    af->adaptive_enabled = 0;
+    af->classic_hold_enabled = 0;
+    af->adaptive_stage = SMOOTHAF_STAGE_MEDIUM;
+    af->adaptive_previous_stage = SMOOTHAF_STAGE_MEDIUM;
+    af->adaptive_trend = 0;
+    af->adaptive_previous_trend = 0;
+    af->adaptive_confidence = 0;
+    af->adaptive_texture_valid = 0;
+    af->adaptive_blur_confirmed = 0;
+    af->adaptive_overshoot = 0;
+    af->adaptive_movements = 0;
+    af->adaptive_budget_configured = SMOOTHAF_STAGE_BUDGET_DEFAULT;
+    af->adaptive_budget_snapshot = SMOOTHAF_STAGE_BUDGET_DEFAULT;
+    af->adaptive_extreme_budget = SMOOTHAF_STAGE_BUDGET_DEFAULT;
+    af->adaptive_command_budget = SMOOTHAF_STAGE_BUDGET_DEFAULT;
+    af->adaptive_extreme_travel = SMOOTHAF_STAGE_EXTREME_TRAVEL_DEFAULT;
+    af->adaptive_requested_extreme_travel = SMOOTHAF_STAGE_EXTREME_TRAVEL_DEFAULT;
+    smoothaf_stage_travel_begin(&af->adaptive_travel,
+                                af->adaptive_extreme_travel,
+                                SMOOTHAF_STAGE_MEDIUM_CANDIDATE);
+    af->adaptive_requested_initial_step = SMOOTHAF_STAGE_MEDIUM_CANDIDATE;
+    af->adaptive_requested_medium_step = SMOOTHAF_STAGE_MEDIUM_CANDIDATE;
+    af->adaptive_requested_fine_step = SMOOTHAF_STAGE_FINE_CANDIDATE;
+    af->adaptive_initial_step = SMOOTHAF_STAGE_MEDIUM_CANDIDATE;
+    af->adaptive_medium_step = SMOOTHAF_STAGE_MEDIUM_CANDIDATE;
+    af->adaptive_fine_step = SMOOTHAF_STAGE_FINE_CANDIDATE;
+    af->adaptive_passive_reacquires = 0;
+    af->adaptive_passive_measurement = 0;
+    af->classic_hold_passive_measurement = 0;
+    af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_SEARCHING;
+    af->classic_hold_confirmations = 0;
+    af->classic_hold_loss_observations = 0;
+    af->classic_hold_candidate_score = 0;
+    af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_SEARCHING;
+    af->adaptive_confirmations = 0;
+    af->adaptive_loss_observations = 0;
+    af->adaptive_candidate_score = 0;
+    af->adaptive_candidate_position = 0;
+    af->adaptive_candidate_trend = 0;
+    af->adaptive_candidate_stable = 0;
+    af->adaptive_candidate_texture = 0;
+    af->adaptive_candidate_confidence = 0;
+    af->adaptive_reacquire_reason = 0;
+    af->adaptive_last_logged_enabled = -1;
+    af->adaptive_last_logged_lifecycle = -1;
+    af->adaptive_last_logged_stage = -1;
+    af->adaptive_last_logged_step = -1;
+    af->adaptive_last_logged_budget = -1;
     smoothaf_recovery_init(&af->recovery);
 }
 
@@ -1041,20 +1575,27 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->state = SMOOTHAF_VLOG_AF_WAITING;
     af->armed = 1;
     af->continuous_armed = mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS;
+    af->automatic_rearm_armed = 0;
     af->direction = direction < 0 ? -1 : 1;
     af->last_direction = af->direction;
     af->baseline = baseline;
     af->best = baseline;
     af->commands = 0;
     af->reversals = 0;
+    af->session_commands_at_episode_start = af->session_commands;
     af->settle_until_ms = 0;
+    /* New episodes inherit the runtime timing selection. */
+    af->post_move_settle_ms = af->post_move_settle_ms
+                           ? af->post_move_settle_ms
+                           : SMOOTHAF_VLOG_AF_SETTLE_MS;
     af->cooldown_until_ms = 0;
     af->blur_recheck_until_ms = 0;
     af->last_command_ms = 0;
     af->episode_limit = limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
                         limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                       ? limit : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT;
-    af->algorithm_command_limit = algorithm_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT
+    af->algorithm_command_limit = algorithm_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                                  algorithm_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                                 ? algorithm_limit
                                 : (uint32_t)af->episode_limit;
     af->auto_probe_enabled = auto_probe;
@@ -1073,6 +1614,7 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->recovery_reserved_commands = 0;
     af->recovery_origin_position = 0;
     af->dry_run_requests = 0;
+    af->adaptive_no_progress = 0;
     af->episode_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
     af->fast_tracking = 0;
     af->controller_initialized = 0;
@@ -1080,6 +1622,7 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->controller_pending = 0;
     af->controller_measure_only = 0;
     af->controller_step = 1;
+    af->episode_step = 0;
     af->command_step = 1;
     af->auto_probe_done = 0;
     af->auto_probe_result = SMOOTHAF_AUTO_INVALID;
@@ -1098,6 +1641,38 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->auto_probe_lighting_valid = 0;
     af->auto_probe_lighting_observed = 0;
     af->algorithm_commands = 0;
+    af->adaptive_stage = SMOOTHAF_STAGE_REACQUIRE;
+    af->adaptive_previous_stage = SMOOTHAF_STAGE_REACQUIRE;
+    af->adaptive_trend = 0;
+    af->adaptive_previous_trend = 0;
+    af->adaptive_confidence = 0;
+    af->adaptive_texture_valid = 0;
+    af->adaptive_blur_confirmed = 0;
+    af->adaptive_overshoot = 0;
+    af->adaptive_movements = 0;
+    af->adaptive_passive_reacquires = 0;
+    af->adaptive_passive_measurement = 0;
+    af->classic_hold_passive_measurement = 0;
+    af->classic_hold_lifecycle = SMOOTHAF_CLASSIC_HOLD_SEARCHING;
+    af->classic_hold_confirmations = 0;
+    af->classic_hold_loss_observations = 0;
+    af->classic_hold_candidate_score = 0;
+    af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_SEARCHING;
+    af->adaptive_confirmations = 0;
+    af->adaptive_loss_observations = 0;
+    af->adaptive_candidate_score = 0;
+    af->adaptive_candidate_position = 0;
+    af->adaptive_candidate_trend = 0;
+    af->adaptive_candidate_stable = 0;
+    af->adaptive_candidate_texture = 0;
+    af->adaptive_candidate_confidence = 0;
+    af->adaptive_reacquire_reason = 0;
+    af->adaptive_last_logged_enabled = -1;
+    af->adaptive_last_logged_lifecycle = -1;
+    af->adaptive_last_logged_stage = -1;
+    af->adaptive_last_logged_step = -1;
+    af->adaptive_last_logged_budget = -1;
+    smoothaf_stage_travel_abort(&af->adaptive_travel);
     af->initial_score = baseline;
     af->previous_score = baseline;
     af->post_move_score = 0;
@@ -1117,12 +1692,27 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->total_settle_ms = 0;
     af->total_sample_wait_ms = 0;
     af->lens_calls = 0;
+    af->lens_attempts = 0;
+    af->lens_returns = 0;
+    af->lens_successes = 0;
+    af->lens_failures = 0;
+    af->last_lens_duration_ms = 0;
+    af->max_lens_duration_ms = 0;
     af->last_result_ms = 0;
     af->last_lens_start_ms = 0;
     af->last_lens_end_ms = 0;
     af->last_feedback_ms = 0;
     af->last_settle_start_ms = 0;
     af->last_sample_ms = 0;
+    af->command_interval_count = 0;
+    af->total_command_interval_ms = 0;
+    af->last_command_interval_ms = 0;
+    af->min_command_interval_ms = 0;
+    af->max_command_interval_ms = 0;
+    af->decision_calls = 0;
+    af->total_decision_ms = 0;
+    af->last_decision_ms = 0;
+    af->max_decision_ms = 0;
     smoothaf_recovery_init(&af->recovery);
 }
 
@@ -1134,6 +1724,7 @@ static inline void smoothaf_vlog_af_arm_continuous(
                                  direction, baseline);
     af->armed = 0;
     af->continuous_armed = 1;
+    af->automatic_rearm_armed = 1;
     af->episodes_completed = completed;
     af->state = SMOOTHAF_VLOG_AF_WAITING;
 }
@@ -1180,11 +1771,12 @@ static inline void smoothaf_vlog_af_note_neutral_limit(
     af->consecutive_failures = 0;
 }
 
-static inline void smoothaf_vlog_af_start_continuous_episode(
-    struct smoothaf_vlog_af *af, int direction, int baseline)
+static inline void smoothaf_vlog_af_start_automatic_episode(
+    struct smoothaf_vlog_af *af, int mode, int direction, int baseline)
 {
     uint32_t completed = af->episodes_completed;
     int continuous = af->continuous_armed;
+    int automatic = af->automatic_rearm_armed;
     int algorithm = af->algorithm;
     int auto_probe = af->auto_probe_enabled;
     int failures = af->consecutive_failures;
@@ -1195,9 +1787,9 @@ static inline void smoothaf_vlog_af_start_continuous_episode(
     int acquisition_attempts = af->acquisition_attempts;
     int session_acquisitions = af->session_acquisitions;
     uint32_t algorithm_limit = af->algorithm_command_limit;
-    smoothaf_vlog_af_new_episode(af, SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS,
-                                 direction, baseline);
+    smoothaf_vlog_af_new_episode(af, mode, direction, baseline);
     af->continuous_armed = continuous;
+    af->automatic_rearm_armed = automatic;
     af->episodes_completed = completed;
     af->consecutive_failures = failures;
     af->neutral_limit_streak = neutral_limits;
@@ -1208,14 +1800,24 @@ static inline void smoothaf_vlog_af_start_continuous_episode(
     af->acquisition_attempt_active = 0;
     af->recovery_reserved_commands = 0;
     af->auto_probe_enabled = auto_probe;
-    af->algorithm_command_limit = algorithm_limit;
+    af->algorithm_command_limit = algorithm_limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
+                                  algorithm_limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
+                                ? algorithm_limit
+                                : (uint32_t)af->episode_limit;
     af->episode_limit = limit >= SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT &&
                         limit <= SMOOTHAF_VLOG_AF_MAX_COMMANDS
                       ? limit : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT;
     af->algorithm = smoothaf_algorithm_normalize(algorithm);
 }
 
-static inline void smoothaf_vlog_af_complete_continuous_episode(
+static inline void smoothaf_vlog_af_start_continuous_episode(
+    struct smoothaf_vlog_af *af, int direction, int baseline)
+{
+    smoothaf_vlog_af_start_automatic_episode(
+        af, SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS, direction, baseline);
+}
+
+static inline void smoothaf_vlog_af_complete_automatic_episode(
     struct smoothaf_vlog_af *af, uint32_t now)
 {
     int locked = af->fast_tracking && af->episode_result == SMOOTHAF_VLOG_AF_RESULT_CONVERGED;
@@ -1233,6 +1835,12 @@ static inline void smoothaf_vlog_af_complete_continuous_episode(
     if (af->episodes_completed != UINT32_MAX) af->episodes_completed++;
 }
 
+static inline void smoothaf_vlog_af_complete_continuous_episode(
+    struct smoothaf_vlog_af *af, uint32_t now)
+{
+    smoothaf_vlog_af_complete_automatic_episode(af, now);
+}
+
 static inline uint32_t smoothaf_vlog_af_cooldown_remaining(
     const struct smoothaf_vlog_af *af, uint32_t now)
 {
@@ -1245,6 +1853,7 @@ static inline void smoothaf_vlog_af_stop(struct smoothaf_vlog_af *af)
 {
     af->armed = 0;
     af->continuous_armed = 0;
+    af->automatic_rearm_armed = 0;
     af->safety_paused = 1;
     af->awaiting_result = 0;
     if (af->episode_result == SMOOTHAF_VLOG_AF_RESULT_NONE ||
@@ -1254,6 +1863,7 @@ static inline void smoothaf_vlog_af_stop(struct smoothaf_vlog_af *af)
                          : SMOOTHAF_VLOG_AF_RESULT_NO_MOVEMENT;
     af->state = SMOOTHAF_VLOG_AF_COMPLETE;
     smoothaf_recovery_init(&af->recovery);
+    af->recovery_reserved_commands = 0;
 }
 
 static inline void smoothaf_vlog_af_record_measure(
@@ -1298,25 +1908,53 @@ static inline int smoothaf_retry_flat_sample(struct smoothaf_vlog_af *af,
     return 1;
 }
 
-static inline void smoothaf_vlog_af_record_command(
-    struct smoothaf_vlog_af *af, uint32_t now)
+static inline void smoothaf_vlog_af_record_command_with_settle(
+    struct smoothaf_vlog_af *af, uint32_t now, uint32_t settle_ms)
 {
     smoothaf_vlog_af_begin_deadline(af, now);
     if (af->commands != UINT32_MAX) af->commands++;
     if (af->session_commands != UINT32_MAX) af->session_commands++;
+    if (af->last_command_ms != 0 && now >= af->last_command_ms)
+    {
+        uint32_t interval = now - af->last_command_ms;
+        af->last_command_interval_ms = interval;
+        if (af->total_command_interval_ms <= UINT32_MAX - interval)
+            af->total_command_interval_ms += interval;
+        if (af->command_interval_count != UINT32_MAX)
+            af->command_interval_count++;
+        if (!af->min_command_interval_ms || interval < af->min_command_interval_ms)
+            af->min_command_interval_ms = interval;
+        if (interval > af->max_command_interval_ms)
+            af->max_command_interval_ms = interval;
+    }
     af->last_command_ms = now;
     if ((!af->auto_probe_enabled || af->auto_probe_done) &&
         af->recovery.phase == SMOOTHAF_RECOVERY_IDLE &&
         af->algorithm_commands != UINT32_MAX)
         af->algorithm_commands++;
     af->awaiting_result = 1;
-    uint32_t delay = smoothaf_result_delay_ms(af);
-    if (af->wait_ms <= UINT32_MAX - delay)
-        af->wait_ms += delay;
+    if (af->wait_ms <= UINT32_MAX - settle_ms)
+        af->wait_ms += settle_ms;
+    else
+        af->wait_ms = UINT32_MAX;
     af->state = SMOOTHAF_VLOG_AF_SETTLING;
-    af->settle_until_ms = now + delay;
+    af->settle_until_ms = now + settle_ms;
     af->last_settle_start_ms = now;
     af->last_direction = af->direction;
+}
+
+static inline void smoothaf_vlog_af_record_command(
+    struct smoothaf_vlog_af *af, uint32_t now)
+{
+    smoothaf_vlog_af_record_command_with_settle(
+        af, now, af->fast_tracking ? SMOOTHAF_TRACKING_SAMPLE_MS : af->post_move_settle_ms ? af->post_move_settle_ms
+                                         : SMOOTHAF_VLOG_AF_SETTLE_MS);
+}
+
+static inline void smoothaf_vlog_af_set_post_move_settle(
+    struct smoothaf_vlog_af *af, uint32_t settle_ms)
+{
+    af->post_move_settle_ms = settle_ms ? settle_ms : SMOOTHAF_VLOG_AF_SETTLE_MS;
 }
 
 /* COOLDOWN is advanced by the normal monitor cycle, not by the command gate.
@@ -1345,6 +1983,9 @@ static inline int smoothaf_vlog_af_command_block_reason_for(
          effective_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) && !enabled)
         return SMOOTHAF_VLOG_AF_BLOCK_DISABLED;
     if (af->awaiting_result) return SMOOTHAF_VLOG_AF_BLOCK_WAITING_RESULT;
+    if ((af->cooldown_next_episode || af->cooldown_until_ms) &&
+        (int32_t)(now - af->cooldown_until_ms) < 0)
+        return SMOOTHAF_VLOG_AF_BLOCK_COOLDOWN;
     if (af->state != SMOOTHAF_VLOG_AF_PROBING) return SMOOTHAF_VLOG_AF_BLOCK_STATE;
     if (af->command_started && (int32_t)(now - af->deadline_ms) >= 0)
         return SMOOTHAF_VLOG_AF_BLOCK_DEADLINE;
@@ -1353,12 +1994,11 @@ static inline int smoothaf_vlog_af_command_block_reason_for(
     if (af->auto_probe_done &&
         smoothaf_vlog_af_algorithm_commands_available(af) == 0)
         return SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT;
-    if (!(af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed) &&
-        af->session_commands >= smoothaf_vlog_af_session_command_limit(af))
+    if (!(af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
+          (af->continuous_armed || af->automatic_rearm_armed)) &&
+        smoothaf_vlog_af_session_commands_used(af) >=
+            smoothaf_vlog_af_session_command_limit(af))
         return SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT;
-    if ((af->cooldown_next_episode || af->cooldown_until_ms) &&
-        (int32_t)(now - af->cooldown_until_ms) < 0)
-        return SMOOTHAF_VLOG_AF_BLOCK_COOLDOWN;
     return SMOOTHAF_VLOG_AF_BLOCK_NONE;
 }
 
@@ -1375,22 +2015,39 @@ static inline int smoothaf_vlog_af_can_command(
            SMOOTHAF_VLOG_AF_BLOCK_NONE;
 }
 
+/* LIMIT/HOLD precedence is deliberately local to passive Classic HOLD.  This
+ * helper never authorizes a physical command: it only says that the shared
+ * monitor may reach the controller so it can request the stationary action. */
+static inline int smoothaf_vlog_af_passive_after_limit_allowed(
+    const struct smoothaf_vlog_af *af, int mode, int enabled, uint32_t now)
+{
+    int block;
+    if (mode == SMOOTHAF_VLOG_AF_DRY_RUN ||
+        af->mode == SMOOTHAF_VLOG_AF_DRY_RUN)
+        return 0;
+    block = smoothaf_vlog_af_command_block_reason_for(af, mode, enabled, now);
+    return block == SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT &&
+           smoothaf_vlog_af_classic_hold_active(af) &&
+           (af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CANDIDATE ||
+            af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED ||
+            af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_REACQUIRE);
+}
+
 static inline uint32_t smoothaf_vlog_af_commands_available(
     const struct smoothaf_vlog_af *af)
 {
-    uint32_t limit = smoothaf_vlog_af_algorithm_commands_available(af);
     uint32_t probe_limit = smoothaf_vlog_af_episode_command_limit(af);
     uint32_t episode = af->commands < probe_limit
                      ? probe_limit - af->commands : 0;
-    if (af->auto_probe_enabled && af->auto_probe_done) episode = limit;
     uint32_t session;
-    if (af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed)
+    if (af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
+        (af->continuous_armed || af->automatic_rearm_armed))
         return episode;
     {
         uint32_t session_limit = smoothaf_vlog_af_session_command_limit(af);
+        uint32_t used = smoothaf_vlog_af_session_commands_used(af);
         session = session_limit -
-                  (af->session_commands < session_limit
-                   ? af->session_commands : session_limit);
+                  (used < session_limit ? used : session_limit);
     }
     return episode < session ? episode : session;
 }
@@ -1401,19 +2058,59 @@ static inline int smoothaf_vlog_af_timeout_due(
     const struct smoothaf_vlog_af *af, uint32_t now)
 {
     return af->armed && af->command_started &&
+           !(af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
+             ((af->adaptive_enabled &&
+               af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CONVERGED) ||
+              (!af->adaptive_enabled &&
+               af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED))) &&
            (int32_t)(now - af->deadline_ms) >= 0;
 }
 
-static inline void smoothaf_vlog_af_pause_continuous(
-    struct smoothaf_vlog_af *af, int result, uint32_t now)
+static inline int smoothaf_vlog_af_terminal_allows_rearm(int result)
 {
+    switch (result)
+    {
+        case SMOOTHAF_VLOG_AF_RESULT_API_SUCCESS:
+        case SMOOTHAF_VLOG_AF_RESULT_NO_MOVEMENT:
+        case SMOOTHAF_VLOG_AF_RESULT_NO_IMPROVEMENT:
+        case SMOOTHAF_VLOG_AF_RESULT_DRY_RUN:
+        case SMOOTHAF_VLOG_AF_RESULT_ARMED:
+        case SMOOTHAF_VLOG_AF_RESULT_IMPROVED:
+        case SMOOTHAF_VLOG_AF_RESULT_WORSE:
+        case SMOOTHAF_VLOG_AF_RESULT_UNCERTAIN:
+        case SMOOTHAF_VLOG_AF_RESULT_TIMEOUT:
+        case SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT:
+        case SMOOTHAF_VLOG_AF_RESULT_BEST_RECOVERED:
+        case SMOOTHAF_VLOG_AF_RESULT_BEST_NOT_RECOVERED:
+        case SMOOTHAF_VLOG_AF_RESULT_CONVERGED:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static inline void smoothaf_vlog_af_pause_automatic_with_block(
+    struct smoothaf_vlog_af *af, int result, int block, uint32_t now)
+{
+    int episodic_block = block == SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT ||
+                         block == SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT ||
+                         block == SMOOTHAF_VLOG_AF_BLOCK_COOLDOWN;
+    int allows_rearm = smoothaf_vlog_af_terminal_allows_rearm(result) ||
+                       (result == SMOOTHAF_VLOG_AF_RESULT_BLOCKED &&
+                        episodic_block);
     af->armed = 0;
     af->awaiting_result = 0;
     af->episode_result = result;
     af->acquisition_attempt_active = 0;
+    if (!allows_rearm)
+    {
+        af->continuous_armed = 0;
+        af->automatic_rearm_armed = 0;
+    }
     if (result == SMOOTHAF_VLOG_AF_RESULT_CANCELLED)
     {
         af->continuous_armed = 0;
+        af->automatic_rearm_armed = 0;
         af->state = SMOOTHAF_VLOG_AF_COMPLETE;
         af->cooldown_next_episode = 0;
         af->wait_for_blur_clear = 0;
@@ -1429,6 +2126,18 @@ static inline void smoothaf_vlog_af_pause_continuous(
     af->wait_for_blur_clear = 1;
     if (af->consecutive_failures >= SMOOTHAF_VLOG_AF_MAX_CONSECUTIVE_FAILURES)
         af->safety_paused = 1;
+}
+
+static inline void smoothaf_vlog_af_pause_automatic(
+    struct smoothaf_vlog_af *af, int result, uint32_t now)
+{
+    smoothaf_vlog_af_pause_automatic_with_block(af, result, 0, now);
+}
+
+static inline void smoothaf_vlog_af_pause_continuous(
+    struct smoothaf_vlog_af *af, int result, uint32_t now)
+{
+    smoothaf_vlog_af_pause_automatic(af, result, now);
 }
 
 /* A lighting change during the post-move measurement is an environmental
@@ -1447,6 +2156,7 @@ static inline void smoothaf_vlog_af_abort_environmental(
     af->wait_for_blur_clear = 1;
     if (af->episodes_completed != UINT32_MAX) af->episodes_completed++;
     smoothaf_recovery_init(&af->recovery);
+    af->recovery_reserved_commands = 0;
 }
 
 /* Only a completed search whose final confident sample still represents the
@@ -1504,7 +2214,18 @@ static inline uint32_t smoothaf_vlog_af_timeout_remaining(
 static inline int smoothaf_vlog_af_should_cancel(
     const struct smoothaf_vlog_af *af, int mode)
 {
-    return (af->armed || af->continuous_armed) && mode != af->mode;
+    return (af->armed || af->continuous_armed || af->automatic_rearm_armed) &&
+           mode != af->mode;
+}
+
+static inline int smoothaf_vlog_af_environment_cancel_requested(
+    const struct smoothaf_vlog_af *af, int mode, int enabled, int liveview)
+{
+    return (af->armed || af->continuous_armed || af->automatic_rearm_armed) &&
+           (mode != af->mode ||
+            ((mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+              mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) &&
+             (!enabled || !liveview)));
 }
 
 /* An episode armed as DRY RUN must stay dry even if the menu mode changes,
@@ -1540,6 +2261,10 @@ static inline int smoothaf_vlog_af_record_result(
     int delta = score - af->previous_score;
     int deadband = smoothaf_vlog_af_deadband(af->best);
     int limit = (int)smoothaf_vlog_af_algorithm_command_limit(af);
+    int adaptive = af->adaptive_enabled &&
+                   af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG;
+    if (!adaptive)
+        af->adaptive_no_progress = 0;
     af->post_move_score = score;
     af->last_result_ms = now;
     af->score_delta = delta;
@@ -1549,6 +2274,39 @@ static inline int smoothaf_vlog_af_record_result(
         af->best = score;
         af->best_position = af->current_position;
     }
+    if (smoothaf_vlog_af_classic_hold_result(af, score))
+        return 1;
+    /* Adaptive Stages and Classic HOLD must keep a near-best plateau armed
+     * long enough to request stationary confirmations. */
+    if (adaptive && delta >= -deadband && delta <= deadband &&
+        score + deadband >= af->best &&
+        af->best > af->initial_score + smoothaf_vlog_af_deadband(af->initial_score))
+    {
+        af->previous_score = score;
+        af->episode_result = SMOOTHAF_VLOG_AF_RESULT_NO_IMPROVEMENT;
+        if (af->adaptive_no_progress != INT32_MAX)
+            af->adaptive_no_progress++;
+        smoothaf_vlog_af_note_neutral_limit(af);
+        if (af->adaptive_no_progress >= SMOOTHAF_VLOG_AF_MAX_ADAPTIVE_NO_PROGRESS ||
+            smoothaf_vlog_af_algorithm_commands_used(af) >= (uint32_t)limit)
+        {
+            af->episode_result = SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT;
+            if ((af->mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+                 af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) &&
+                af->automatic_rearm_armed)
+                smoothaf_vlog_af_complete_automatic_episode(af, now);
+            else
+            {
+                af->armed = 0;
+                af->state = SMOOTHAF_VLOG_AF_COMPLETE;
+                af->cooldown_next_episode = 1;
+                af->wait_for_blur_clear = 1;
+            }
+            return 0;
+        }
+        af->state = SMOOTHAF_VLOG_AF_PROBING;
+        return 1;
+    }
     if (delta > deadband)
     {
         af->neutral_limit_streak = 0;
@@ -1556,7 +2314,9 @@ static inline int smoothaf_vlog_af_record_result(
         af->episode_result = SMOOTHAF_VLOG_AF_RESULT_IMPROVED;
         af->cooldown_until_ms = now + SMOOTHAF_VLOG_AF_COOLDOWN_MS;
         af->state = SMOOTHAF_VLOG_AF_COOLDOWN;
-        if (af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed)
+        if ((af->mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+             af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) &&
+            af->automatic_rearm_armed && !adaptive)
         {
             /* Improvement is not convergence.  Keep the continuous consent
              * alive, but finish this bounded episode and wait for fresh blur
@@ -1565,7 +2325,7 @@ static inline int smoothaf_vlog_af_record_result(
                 af->episode_result = SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT;
             else
                 af->episode_result = SMOOTHAF_VLOG_AF_RESULT_IMPROVED;
-            smoothaf_vlog_af_complete_continuous_episode(af, now);
+            smoothaf_vlog_af_complete_automatic_episode(af, now);
             return 1;
         }
         if (smoothaf_vlog_af_algorithm_commands_used(af) >= (uint32_t)limit)
@@ -1584,8 +2344,10 @@ static inline int smoothaf_vlog_af_record_result(
         if (smoothaf_vlog_af_algorithm_commands_used(af) >= (uint32_t)limit)
         {
             af->episode_result = SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT;
-            if (af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed)
-                smoothaf_vlog_af_complete_continuous_episode(af, now);
+            if ((af->mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+                 af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) &&
+                af->automatic_rearm_armed)
+                smoothaf_vlog_af_complete_automatic_episode(af, now);
             else
             {
                 af->armed = 0;
@@ -1608,9 +2370,11 @@ static inline int smoothaf_vlog_af_record_result(
         if (af->neutral_limit_streak >= SMOOTHAF_VLOG_AF_MAX_NEUTRAL_LIMIT_STREAK)
             af->cooldown_until_ms = now + SMOOTHAF_VLOG_AF_NEUTRAL_BACKOFF_MS;
     }
-    if (af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS && af->continuous_armed)
+    if ((af->mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+         af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) &&
+        af->automatic_rearm_armed)
     {
-        smoothaf_vlog_af_complete_continuous_episode(af, now);
+        smoothaf_vlog_af_complete_automatic_episode(af, now);
         return 0;
     }
     af->armed = 0;
@@ -1628,6 +2392,8 @@ static inline uint32_t smoothaf_monitor_interval_ms(int index)
         case SMOOTHAF_MONITOR_INTERVAL_1000: return 1000;
         case SMOOTHAF_MONITOR_INTERVAL_250:  return 250;
         case SMOOTHAF_MONITOR_INTERVAL_100:  return 100;
+        case SMOOTHAF_MONITOR_INTERVAL_75:   return 75;
+        case SMOOTHAF_MONITOR_INTERVAL_50:   return 50;
         case SMOOTHAF_MONITOR_INTERVAL_500:  return 500;
         default: return 500;
     }
@@ -1636,8 +2402,26 @@ static inline uint32_t smoothaf_monitor_interval_ms(int index)
 static inline int smoothaf_monitor_normalize_interval(int index)
 {
     return (index >= SMOOTHAF_MONITOR_INTERVAL_1000 &&
-            index <= SMOOTHAF_MONITOR_INTERVAL_100) ? index
-                                                     : SMOOTHAF_MONITOR_INTERVAL_DEFAULT;
+            index <= SMOOTHAF_MONITOR_INTERVAL_50) ? index
+                                                   : SMOOTHAF_MONITOR_INTERVAL_DEFAULT;
+}
+
+static inline uint32_t smoothaf_post_move_settle_ms(int index)
+{
+    switch (index)
+    {
+        case SMOOTHAF_POST_MOVE_SETTLE_50:  return 50;
+        case SMOOTHAF_POST_MOVE_SETTLE_80:  return 80;
+        case SMOOTHAF_POST_MOVE_SETTLE_120: return 120;
+        default: return 120;
+    }
+}
+
+static inline int smoothaf_post_move_settle_normalize(int index)
+{
+    return (index >= SMOOTHAF_POST_MOVE_SETTLE_50 &&
+            index <= SMOOTHAF_POST_MOVE_SETTLE_120) ? index
+                                                   : SMOOTHAF_POST_MOVE_SETTLE_DEFAULT;
 }
 
 static inline int smoothaf_monitor_due(uint32_t now, uint32_t due)
@@ -1679,6 +2463,7 @@ static inline void smoothaf_monitor_init(struct smoothaf_monitor *m, int metric,
     m->reference_state = SMOOTHAF_MONITOR_REF_RECALIBRATE;
     m->reference_reason = 0;
     m->reference_epoch = 0;
+    m->confidence = 0;
     m->transition_pending = 0;
     m->previous_state = SMOOTHAF_MONITOR_IDLE;
     m->transition_state = SMOOTHAF_MONITOR_IDLE;
@@ -1837,6 +2622,7 @@ static inline void smoothaf_monitor_invalidate_reference(
 {
     m->reference_state = SMOOTHAF_MONITOR_REF_RECALIBRATE;
     m->reference_reason = SMOOTHAF_MONITOR_REASON_RECALIBRATE;
+    m->confidence = 0;
     m->have_reference = 0;
     m->possible_blur = 0;
     m->blur_bad_count = 0;
@@ -1855,6 +2641,7 @@ static inline void smoothaf_monitor_set_reference(
     m->have_reference = 1;
     m->reference_state = state;
     m->reference_reason = reason;
+    m->confidence = 1;
     m->blur_bad_count = 0;
     m->recovery_count = 0;
     m->lighting_count = 0;
@@ -1878,6 +2665,7 @@ static inline void smoothaf_monitor_qualify_reference(
     m->have_reference = 1;
     m->reference_state = SMOOTHAF_MONITOR_REF_VALID;
     m->reference_reason = SMOOTHAF_MONITOR_REASON_AF_RESULT;
+    m->confidence = 1;
     m->blur_bad_count = 0;
     m->recovery_count = 0;
     m->lighting_count = 0;
@@ -1973,6 +2761,7 @@ static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
     if (!s->valid)
     {
         if (m->metrics.invalid != UINT32_MAX) m->metrics.invalid++;
+        m->confidence = 0;
         m->blur_bad_count = m->recovery_count = m->lighting_count = 0;
         smoothaf_monitor_transition(m, SMOOTHAF_MONITOR_UNCERTAIN);
         smoothaf_monitor_schedule_after(m, now);
@@ -1983,6 +2772,7 @@ static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
     m->score = s->score;
     m->sad = s->sad;
     m->laplacian = s->laplacian;
+    m->confidence = s->confident ? 1 : 0;
     m->metrics.last_sample_ms = now;
     low = !s->confident;
     if (low && m->metrics.low_confidence != UINT32_MAX)
@@ -1992,6 +2782,7 @@ static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
         /* An unconfident sample is not evidence in either direction.  It must
          * not extend a blur or recovery run, otherwise low / uncertain / low
          * would count as two genuinely consecutive samples. */
+        m->confidence = 0;
         m->blur_bad_count = m->recovery_count = m->lighting_count = 0;
         smoothaf_monitor_transition(m, SMOOTHAF_MONITOR_UNCERTAIN);
         smoothaf_monitor_schedule_after(m, now);
@@ -2025,6 +2816,7 @@ static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
                 m->reference_mean = s->mean;
                 m->smoothed = s->score;
                 m->reference_reason = SMOOTHAF_MONITOR_REASON_LIGHT;
+                m->confidence = 0;
                 m->lighting_count = 0;
                 if (m->reference_epoch != INT32_MAX) m->reference_epoch++;
             }
@@ -2089,6 +2881,7 @@ static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
         /* A short excursion that returns to the original exposure does not
          * invalidate the reference or force a recalibration. */
         m->reference_state = SMOOTHAF_MONITOR_REF_VALID;
+        m->confidence = 1;
         m->lighting_count = 0;
         m->possible_blur = 0;
         m->blur_bad_count = 0;

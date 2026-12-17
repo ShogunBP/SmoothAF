@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../src/smoothaf_diagnostics.h"
+#include "../src/smoothaf_stage.h"
 
 static int failures;
 #define CHECK(c,m) do { if (!(c)) { printf("FAIL: %s\n", m); failures++; } } while (0)
@@ -16,11 +17,40 @@ int main(void)
     struct smoothaf_episode_event events[SMOOTHAF_EPISODE_EVENT_CAPACITY];
     struct smoothaf_episode_summary summaries[SMOOTHAF_EPISODE_SUMMARY_CAPACITY];
     struct smoothaf_episode_summary summary;
+    struct smoothaf_af_overlay_snapshot overlay;
+    memset(&overlay, 0, sizeof(overlay));
+    overlay.enabled = 1;
+    overlay.commands_used = 3;
+    overlay.command_budget = 8;
+    overlay.current_block = 0;
+    overlay.current_block_is_command = 0;
+    overlay.current_block_domain = 1;
+    overlay.next_episode_block = 11;
+    overlay.last_terminal_reason = 11;
+    overlay.last_terminal_reason_domain = 1;
+    overlay.valid = 1;
+    overlay.sequence = 2;
+    overlay.selected_controller = 0;
+    overlay.effective_controller = 0;
+    overlay.operation_mode = 0;
+    overlay.step_valid = 1;
+    CHECK(overlay.valid && overlay.commands_used <= overlay.command_budget &&
+          overlay.selected_controller == overlay.effective_controller &&
+          overlay.next_episode_block == 11,
+          "overlay snapshot is compact and read-only");
+    {
+        volatile struct smoothaf_af_overlay_snapshot published = overlay;
+        struct smoothaf_af_overlay_snapshot copied;
+        CHECK(smoothaf_af_overlay_snapshot_copy(&published, &copied) &&
+              copied.sequence == 2 && copied.valid,
+              "coherent overlay snapshot copy");
+    }
     smoothaf_log_init(&log);
     smoothaf_episode_log_init(&episodes);
     CHECK(sizeof(struct smoothaf_episode_event) <= 56 &&
-          sizeof(struct smoothaf_episode_summary) <= 96,
-          "compact episode records");
+          sizeof(struct smoothaf_episode_summary) <= 112 &&
+          sizeof(summary.block_reason_domain) == sizeof(int16_t),
+          "compact episode records with adaptive snapshot diagnostics");
     CHECK(strcmp(smoothaf_episode_event_name(SMOOTHAF_EPISODE_EVENT_POST_MOVE),
                  "POST_MOVE") == 0 &&
           strcmp(smoothaf_episode_result_name(SMOOTHAF_EPISODE_RESULT_WORSE),
@@ -44,11 +74,20 @@ int main(void)
     summary.started_ms = UINT32_MAX - 10;
     summary.ended_ms = 5;
     summary.result = SMOOTHAF_EPISODE_RESULT_WORSE;
+    summary.block_reason = 20;
+    summary.block_reason_domain = 0;
+    summary.adaptive_budget_configured = 12;
+    summary.adaptive_budget_effective = 12;
+    summary.adaptive_commands_remaining = 4;
+    summary.adaptive_stage = SMOOTHAF_STAGE_FINE;
+    summary.adaptive_selected_step = 1;
+    summary.adaptive_sent_step = 1;
     smoothaf_episode_log_summary(&episodes, &summary);
     CHECK(smoothaf_episode_summaries_snapshot(&episodes, summaries,
                                               SMOOTHAF_EPISODE_SUMMARY_CAPACITY) == 1 &&
-          summaries[0].episode_id == 7 && summaries[0].result == SMOOTHAF_EPISODE_RESULT_WORSE,
-          "episode summary is retained after completion");
+          summaries[0].episode_id == 7 && summaries[0].result == SMOOTHAF_EPISODE_RESULT_WORSE &&
+          summaries[0].block_reason == 20 && summaries[0].block_reason_domain == 0,
+          "episode summary is retained after completion with block domain");
     for (i = 0; i < SMOOTHAF_EPISODE_EVENT_CAPACITY + 3; i++)
         smoothaf_episode_log_event(&episodes, (uint32_t)i, 8,
                                    SMOOTHAF_EPISODE_EVENT_GATE, 0, 0, 0,

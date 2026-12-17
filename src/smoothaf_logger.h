@@ -103,9 +103,21 @@ typedef enum smoothaf_persist_log_event_type {
     /* Versioned Movie/REC rejection evidence.  This is additive: the fixed
      * record ABI and every event value above remain unchanged. */
     SMOOTHAF_PERSIST_LOG_MOVIE_GATE_REJECT = 23,  /* v1 Movie/REC gate rejection */
-    SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY     = 24,  /* score, elapsed since lens return */
-    SMOOTHAF_PERSIST_LOG_TRACKING         = 25,  /* status, score, reference, state, epoch, streak */
-    SMOOTHAF_PERSIST_LOG_BLOCKED          = 26,  /* AF block, camera block, state, commands */
+
+    /* B2-O3.3 passive observation snapshot.  This is additive; the fixed
+     * record ABI and all historical payload contracts remain unchanged. */
+    SMOOTHAF_PERSIST_LOG_OBS_SNAPSHOT_V1  = 24,  /* B2-O3.2 OBS_SNAPSHOT_V1 */
+
+    /* B2-O8.1 Adaptive Stages lifecycle.  Additive and fixed-width; older
+     * TSV consumers may ignore this event type safely. */
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_V1       = 25,  /* lifecycle/stage/budget */
+
+    /* B2-C3.4 controller/lifecycle diagnostic transitions.  Additive; the
+     * fixed record ABI and all historical payload contracts remain unchanged. */
+    SMOOTHAF_PERSIST_LOG_C34_CONTROLLER_V1 = 26,
+    SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY     = 27,  /* score, elapsed since lens return */
+    SMOOTHAF_PERSIST_LOG_TRACKING         = 28,  /* status, score, reference, state, epoch, streak */
+    SMOOTHAF_PERSIST_LOG_BLOCKED          = 29,  /* AF block, camera block, state, commands */
 
 } smoothaf_persist_log_event_type_e;
 
@@ -230,6 +242,20 @@ typedef enum smoothaf_persist_log_cancel_reason {
     SMOOTHAF_PERSIST_LOG_CANCEL_PANIC    = 2,
     SMOOTHAF_PERSIST_LOG_CANCEL_CONFIG   = 3,
 } smoothaf_persist_log_cancel_reason_e;
+
+/* ENVIRONMENTAL subtypes used by the fixed-width diagnostic contract. */
+#define SMOOTHAF_PERSIST_LOG_ENV_PRE_SETTLE_DISCARD 2u
+
+/* ADAPTIVE_V1 transition reasons. */
+
+typedef enum smoothaf_persist_log_adaptive_reason {
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_INITIAL       = 1,
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_LIFECYCLE     = 2,
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_STAGE         = 3,
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_STEP          = 4,
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_BUDGET        = 5,
+    SMOOTHAF_PERSIST_LOG_ADAPTIVE_TERMINATION   = 6,
+} smoothaf_persist_log_adaptive_reason_e;
 
 /* Safety pause reasons */
 typedef enum smoothaf_persist_log_safety_reason {
@@ -405,12 +431,51 @@ bool smoothaf_persist_log_write_error(struct smoothaf_persist_log_buffer *buf, u
 bool smoothaf_persist_log_cancelled(struct smoothaf_persist_log_buffer *buf, uint32_t ts,
                              uint16_t episode_id, uint8_t cancel_reason,
                              uint8_t cmds_executed);
+bool smoothaf_persist_log_adaptive_v1(
+                               struct smoothaf_persist_log_buffer *buf, uint32_t ts,
+                               uint16_t episode_id, uint8_t adaptive_enabled,
+                               uint8_t lifecycle, uint8_t stage,
+                               uint8_t configured_step, uint8_t effective_step,
+                               uint8_t budget, uint8_t reason);
 bool smoothaf_persist_log_movie_gate_reject(
                               struct smoothaf_persist_log_buffer *buf, uint32_t ts,
                               uint8_t origin, uint8_t reason, uint32_t gates,
                               uint32_t exclusions, uint32_t compact_state,
                               uint32_t no_episode_cancellations,
                               uint32_t suppressed_occurrences);
+
+/* B2-C3.4 CONTROL_STATE_V1. The six payload words are serialized through the
+ * historical signed int32 ABI but are bit-packed uint32_t values. Word 0 is
+ * schema/kind/lane/flags; words 1..5 are runtime, transition, gate, origin,
+ * and detail. Consumers must decode every word as uint32_t. */
+#define SMOOTHAF_PERSIST_LOG_C34_SCHEMA_VERSION 1u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_SNAPSHOT 0u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_MONITOR_EDGE 1u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_CONTROLLER_EDGE 2u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_LIFECYCLE_EDGE 3u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_DECISION 4u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_GATE 5u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_STOP 6u
+#define SMOOTHAF_PERSIST_LOG_C34_KIND_REC 7u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_MONITOR 1u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_ADAPTIVE 2u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_CLASSIC_HOLD 3u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_CONTROLLER 4u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_OPERATION_MODE 5u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_RECORDING 6u
+#define SMOOTHAF_PERSIST_LOG_C34_LANE_SESSION 7u
+#define SMOOTHAF_PERSIST_LOG_C34_PACK(schema, kind, lane, flags) \
+    ((((uint32_t)(schema) & 0xffu) << 24) | \
+     (((uint32_t)(kind) & 0xffu) << 16) | \
+     (((uint32_t)(lane) & 0xffu) << 8) | \
+     ((uint32_t)(flags) & 0xffu))
+
+bool smoothaf_persist_log_c34_controller_v1(
+                               struct smoothaf_persist_log_buffer *buf, uint32_t ts,
+                               uint16_t episode_id, uint32_t kind_lane_flags,
+                               uint32_t runtime_state, uint32_t transition,
+                               uint32_t decision_gate, uint32_t origin,
+                               uint32_t detail);
 
 /* Consumer: extract available records as formatted lines (up to batch limit)
  * Slots stay reserved until flush, abort or the next direct RAM consume.
@@ -440,6 +505,7 @@ void smoothaf_persist_log_reset_dropped(struct smoothaf_persist_log_buffer *buf)
 uint32_t smoothaf_persist_log_get_fill(const struct smoothaf_persist_log_buffer *buf);
 uint32_t smoothaf_persist_log_get_published(const struct smoothaf_persist_log_buffer *buf);
 uint32_t smoothaf_persist_log_get_flushed(const struct smoothaf_persist_log_buffer *buf);
+bool smoothaf_persist_log_consumer_pending(const struct smoothaf_persist_log_buffer *buf);
 
 /* Check if buffer is empty/full */
 bool smoothaf_persist_log_is_empty(const struct smoothaf_persist_log_buffer *buf);
@@ -466,6 +532,8 @@ bool smoothaf_persist_log_d1_sample(struct smoothaf_persist_log_buffer *buf, uin
                               uint16_t series_id, uint32_t sequence,
                               int32_t score, int32_t mean,
                               uint8_t valid, uint8_t confident);
+/* OBS_SNAPSHOT_V1 uses payload[0] for the B2-O3.2 control word and payload[1] through payload[5] for YUV, EDMAC, display, MVR and packed exposure. B2-O3.1 availability/change masks are not persisted in V1. */
+bool smoothaf_persist_log_obs_snapshot_v1(struct smoothaf_persist_log_buffer *buf, uint32_t ts, uint16_t episode_id, const int32_t payload[SMOOTHAF_LOG_MAX_PAYLOAD]);
 bool smoothaf_persist_log_d1_end(struct smoothaf_persist_log_buffer *buf, uint32_t ts,
                               uint16_t series_id, uint8_t status,
                               uint32_t produced, uint32_t dropped,
@@ -527,6 +595,10 @@ void smoothaf_persist_log_set_write_fail_next(bool fail);
   *                     [3]=valid, [4]=confident, [5]=reserved
   * D1_SERIES_END:      [0]=status, [1]=produced, [2]=dropped, [3]=errors,
   *                     [4]=gaps, [5]=partials low16 | foreign producers high16
+  *
+  * ADAPTIVE_V1: [0]=adaptive_enabled, [1]=lifecycle, [2]=stage,
+  *               [3]=configured_step<<16 | effective_step,
+  *               [4]=effective_budget, [5]=transition/termination reason.
   *
   * MOVIE_GATE_REJECT: [0]=schema_version<<16 | origin, [1]=reason,
   *                     [2]=gate_mask, [3]=exclusion_mask, [4]=compact_state,

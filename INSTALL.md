@@ -51,10 +51,10 @@ Boot the camera and confirm that the module appears in the Magic Lantern module 
 1. Start in photographic LiveView with recording stopped.
 2. Confirm that no lens movement occurs during module loading.
 3. Confirm `Enable=OFF`.
-4. Use `Diagnostic > Measure` for a read-only measurement.
-5. Review `Status`, including the block reason and task state.
-6. Only then perform one controlled `Diagnostic > Focus Step`, if authorized for the test setup.
-7. Use `Focus Test` only after the single-step path is understood.
+4. Use `Focus Tests > Measure` for a read-only measurement.
+5. Review `Diagnostics > Status`, including the block reason and task state.
+6. Only then perform one controlled `Focus Tests > Focus Step`, if authorized for the test setup.
+7. Use `Focus Tests > Focus Test` only after the single-step path is understood.
 8. Do not unload, reload or replace the module while a task is active.
 9. Treat `lens_focus()` success as API acceptance only; it does not prove physical displacement.
 

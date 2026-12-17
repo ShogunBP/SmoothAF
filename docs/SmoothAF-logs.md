@@ -10,11 +10,11 @@ Se o cartão ou a câmera estiver dando erro de leitura, escrita ou contato, pri
 
 ## Um teste curto com a versão desta revisão
 
-1. Com o monitor parado, REC desligado e Enable OFF, selecione Vlog Monitor → Tracking Preset. Em Diagnostic, ative Persistent Logger e mantenha Logger FIO Enable OFF. Debug Logging é outro histórico em RAM. Não precisa ligá-lo.
+1. Com o monitor parado, REC desligado e Enable OFF, selecione AF Operation → Tracking Preset. Em Logger / FIO, ative Persistent Logger e mantenha Logger FIO Enable OFF. Debug Logging é outro histórico em RAM. Não precisa ligá-lo.
 2. Use LiveView **fotográfico**, lente em AF, luz estável e um alvo com texto ou bordas na região central. Movie sem REC bloqueia o motor nesta versão. Para o primeiro teste preserve o enquadramento e evite o half shutter.
-3. Ative Enable, Monitoring e Start New AF Episode uma vez. Comece com desfoque moderado. Ao chegar em HOLD, aguarde uns 3 segundos e mude a distância do alvo uma vez. Observe se o foco volta e para. Se não sair de WAIT SCENE ou ACQ LIMIT, anote o estado e encerre. Evite enfileirar várias sessões.
+3. Ative Enable, Monitoring e Start AF uma vez. Comece com desfoque moderado. Ao chegar em HOLD, aguarde uns 3 segundos e mude a distância do alvo uma vez. Observe se o foco volta e para. Se não sair de WAIT SCENE ou ACQ LIMIT, anote o estado e encerre. Evite enfileirar várias sessões.
 4. Desligue Monitoring, aguarde a tarefa parar e desligue Enable. Mantenha Persistent Logger ON. Confira Logger Fill Level e Logger Dropped. Há **255 eventos úteis** na RAM, vários por movimento. Pare antes de atingir o limite. O módulo descarta novos registros quando enche. Desligar a câmera apaga a RAM.
-5. Se o armazenamento estiver confiável, com REC e Logger FIO Enable desligados, pressione Diagnostic → Save RAM Log **uma vez**. Aguarde o fim de SAVING. CLOSED 003 indica que o módulo chamou o fechamento de ML/LOGS/SMTH003.LOG. O índice varia. Confira o arquivo no computador. Fechar o arquivo não comprova a integridade física dos dados.
+5. Se o armazenamento estiver confiável, com REC e Logger FIO Enable desligados, pressione Logger / FIO → Save RAM Log **uma vez**. Aguarde o fim de SAVING. CLOSED 003 indica que o módulo chamou o fechamento de ML/LOGS/SMTH003.LOG. O índice varia. Confira o arquivo no computador. Fechar o arquivo não comprova a integridade física dos dados.
 6. Guarde o arquivo original, mesmo incompleto. Anote lente, distância focal, luz, modo, HDMI e o instante aproximado em que moveu o alvo. Se houver erro, anote o código, fotografe a tela e evite insistir no SD. Não retire o cartão com a câmera ligada.
 
 | Indicação | Interpretação |
@@ -25,7 +25,7 @@ Se o cartão ou a câmera estiver dando erro de leitura, escrita ou contato, pri
 | SAFETY PAUSE | Falhas consecutivas pausaram o controle. Investigue o episódio anterior. |
 | BUSY / EMPTY / NEW DATA | Tarefa, gravação ou FIO ativos, fila vazia ou novos dados desde a exportação anterior, respectivamente. |
 | DROPS | O arquivo foi fechado, mas houve perdas no logger desde que foi inicializado. |
-| ERROR -1 / -2 / -3 | Cartão indisponível, nome numerado indisponível ou falha de criação. O limite padrão contempla SMTH000.LOG a SMTH008.LOG. |
+| ERROR -1 / -2 / -3 | Cartão indisponível, nome numerado indisponível ou falha de criação. O limite padrão contempla SMTH000.LOG a SMTH999.LOG. |
 | ERROR -4 / -5 / -6 | Falha de escrita, ausência de progresso ou lote maior que o limite. Uma escrita interrompida pode deixar um prefixo parcial. Uma nova tentativa explícita pode repetir o lote em outro arquivo. |
 | TASK ERROR | Não foi possível iniciar a tarefa de gravação. |
 
@@ -54,6 +54,6 @@ O leitor sinaliza linhas truncadas, limites de sessão ausentes, discrepâncias 
 
 ## Validação e limites
 
-O comando `sh tests/run-host.sh` passou com 10 programas C de teste, 42 cenários do benchmark, verificações de menu, formatos e D1, e 15 simulações do monitor com o logger real. A sessão simulada de 147 eventos usou 10 chamadas de escrita sem escritas parciais e um fechamento. Foram exercitados fila cheia, falha e nova tentativa explícita, cartão ausente, limite de nomes, exportação bloqueada durante REC ou tarefa ativa, semáforo indisponível, timeout e log truncado. A suíte C do logger também passou com AddressSanitizer e UndefinedBehaviorSanitizer, com a detecção de vazamentos indisponível neste ambiente.
+O comando `sh tests/run-host.sh` passou com programas C de teste, 42 cenários do benchmark, verificações de menu, formatos e D1, e 15 simulações do monitor com o logger real. A sessão simulada de 136 eventos usou 9 chamadas de escrita sem escritas parciais e um fechamento. Foram exercitados fila cheia, falha e nova tentativa explícita, cartão ausente, limite de nomes, exportação bloqueada durante REC ou tarefa ativa, semáforo indisponível, timeout e log truncado. A suíte C do logger também passou com AddressSanitizer e UndefinedBehaviorSanitizer, com a detecção de vazamentos indisponível neste ambiente.
 
 O teste do monitor compila trechos do código de produção com relógio, chamadas Canon, menus e concorrência simulados. Não houve compilação do módulo ARM, teste do carregador Legacy, reprodução de um log físico nem teste de HDMI, SD ou lente. A tarefa não consegue cancelar uma chamada de firmware que deixe de retornar. A RAM continua limitada e o desligamento não força uma gravação. O próximo ajuste da busca deve considerar o log da câmera, especialmente a frequência de releituras, o tempo da lente e o pico de contraste antes de cada inversão.

@@ -61,9 +61,12 @@ static void advance_time(uint32_t ms) {
 static void reset_logger(struct smoothaf_persist_log_buffer *buf) {
     smoothaf_log_fio_set_card_present(true);
     smoothaf_log_fio_set_simulated_write_chunk(0);
-    remove("ML/LOGS/SMTH000.LOG");
-    remove("ML/LOGS/SMTH001.LOG");
-    remove("ML/LOGS/SMTH002.LOG");
+    smoothaf_log_fio_set_simulated_create_failure(false);
+    for (int index = 0; index < SMOOTHAF_LOG_FIO_MAX_FILES; ++index) {
+        char filename[64];
+        snprintf(filename, sizeof(filename), "ML/LOGS/SMTH%03d.LOG", index);
+        remove(filename);
+    }
     smoothaf_persist_logger_init(buf);
     smoothaf_persist_log_reset_dropped(buf);
     smoothaf_persist_log_clear_mock_clock();
@@ -728,6 +731,26 @@ static void test_d1_unsigned_round_trip(void) {
     PASS();
 }
 
+static void test_control_state_v1_contract(void) {
+    TEST("control_state_v1_contract");
+    struct smoothaf_persist_log_buffer buf;
+    struct smoothaf_persist_log_batch batch;
+    reset_logger(&buf);
+    enable_logger(&buf);
+    ASSERT_TRUE(smoothaf_persist_log_c34_controller_v1(
+                    &buf, 5000u, 12u, SMOOTHAF_PERSIST_LOG_C34_PACK(1u, SMOOTHAF_PERSIST_LOG_C34_KIND_GATE,
+                                             SMOOTHAF_PERSIST_LOG_C34_LANE_CONTROLLER, 7u),
+                    0x80000000u,
+                    0x7fffffffu, 0xffffffffu, 0x80000001u, 42u),
+                "CONTROL_STATE_V1 event accepted");
+    ASSERT_EQ(smoothaf_persist_log_consume_batch(&buf, &batch), 1u,
+              "CONTROL_STATE_V1 event consumed");
+    ASSERT_STREQ(batch.lines[0],
+                 "5000	CONTROL_STATE_V1	12	17105927	2147483648	2147483647	4294967295	2147483649	42",
+                 "CONTROL_STATE_V1 words serialize as uint32");
+    PASS();
+}
+
 static void test_movie_gate_reject_contract(void) {
     TEST("movie_gate_reject_contract");
     struct smoothaf_persist_log_buffer buf;
@@ -761,6 +784,25 @@ static void test_movie_gate_reject_contract(void) {
     ASSERT_STREQ(batch.lines[0],
                  "4001\tMOVIE_GATE_REJECT\t0\t65538\t11\t2147483648\t2147483648\t2147483648\t4294967295",
                  "Movie rejection counters saturate at uint16 and preserve unsigned masks");
+    PASS();
+}
+
+static void test_adaptive_v1_contract(void) {
+    TEST("adaptive_v1_contract");
+    struct smoothaf_persist_log_buffer buf;
+    struct smoothaf_persist_log_batch batch;
+
+    reset_logger(&buf);
+    enable_logger(&buf);
+    ASSERT_TRUE(smoothaf_persist_log_adaptive_v1(
+                    &buf, 5000u, 9u, 1u, 2u, 3u, 3u, 2u, 16u,
+                    SMOOTHAF_PERSIST_LOG_ADAPTIVE_TERMINATION),
+                "Adaptive V1 event accepted");
+    ASSERT_EQ(smoothaf_persist_log_consume_batch(&buf, &batch), 1u,
+              "Adaptive V1 event consumed");
+    ASSERT_STREQ(batch.lines[0],
+                 "5000\tADAPTIVE_V1\t9\t1\t2\t3\t196610\t16\t6",
+                 "Adaptive V1 payload serializes lifecycle/stage/step/budget");
     PASS();
 }
 
@@ -1020,7 +1062,8 @@ static void test_integrated_active_continuous_pipeline(void) {
     ASSERT_TRUE(smoothaf_log_fio_service(&fio, &buf, &batch),
                 "FIO consumer applies both toggle requests");
     ASSERT_TRUE(fio.enabled, "FIO becomes effective after consumer service");
-    ASSERT_FALSE(fio.current_file != NULL, "active session starts without an open file");
+    ASSERT_TRUE(fio.current_file != NULL, "effective FIO enable creates the session file");
+    ASSERT_EQ(fio.total_files_written, 1u, "session allocation is counted before events");
 
     /* SESSION_START models the first event emitted by ACTIVE CONTINUOUS;
      * EPISODE_START models the next armed episode event. */
@@ -1075,8 +1118,8 @@ static void test_fio_configuration_and_lifecycle(void) {
     ASSERT_TRUE(smoothaf_log_fio_service(&fio, &buf, &batch),
                 "consumer applies FIO configuration");
     ASSERT_TRUE(fio.enabled, "FIO request becomes effective");
-    ASSERT_EQ(fio.total_files_written, 0u,
-              "no file is created while the logger ring is empty");
+    ASSERT_EQ(fio.total_files_written, 1u,
+              "effective FIO enable creates a session file even with an empty ring");
 
     smoothaf_persist_logger_set_enabled(&buf, true);
     smoothaf_persist_log_record(&buf, 3000, SMOOTHAF_PERSIST_LOG_COMMAND, 1,
@@ -1163,6 +1206,7 @@ static void test_fio_open_failure_and_counter_contract(void) {
     smoothaf_persist_logger_set_enabled(&buf, true);
     smoothaf_log_fio_set_enabled(&fio, true);
     smoothaf_log_fio_set_card_present(false);
+    smoothaf_log_fio_set_simulated_create_failure(false);
     smoothaf_persist_log_record(&buf, 4000, SMOOTHAF_PERSIST_LOG_COMMAND, 1,
                                 payload);
     ASSERT_TRUE(smoothaf_log_fio_service(&fio, &buf, &batch),
@@ -1180,6 +1224,56 @@ static void test_fio_open_failure_and_counter_contract(void) {
     ASSERT_EQ(fio.total_files_written, 1u,
               "successful retry increments file counter once");
     smoothaf_log_fio_set_enabled(&fio, false);
+
+    reset_logger(&buf);
+    smoothaf_log_fio_init(&fio);
+    smoothaf_persist_logger_set_enabled(&buf, true);
+    smoothaf_log_fio_set_enabled(&fio, true);
+    smoothaf_log_fio_set_simulated_create_failure(true);
+    smoothaf_persist_log_record(&buf, 4100, SMOOTHAF_PERSIST_LOG_COMMAND, 1,
+                                payload);
+    ASSERT_TRUE(smoothaf_log_fio_service(&fio, &buf, &batch),
+                "persistent create failure is serviced");
+    ASSERT_EQ(smoothaf_persist_log_get_fill(&buf), 1u,
+              "persistent create failure retains the event");
+    ASSERT_EQ(fio.file_open_attempts, 1u,
+              "persistent create failure is attempted once per service pass");
+    smoothaf_log_fio_set_simulated_create_failure(false);
+    ASSERT_TRUE(smoothaf_log_fio_service(&fio, &buf, &batch),
+                "persistent create failure recovers without a retry loop");
+    ASSERT_EQ(smoothaf_persist_log_get_fill(&buf), 0u,
+              "persistent create failure recovery commits the event");
+    smoothaf_log_fio_set_enabled(&fio, false);
+    PASS();
+}
+
+static void test_fio_disable_drains_queued_records(void)
+{
+    TEST("fio_disable_drains_queued_records");
+    struct smoothaf_log_fio_backend fio;
+    struct smoothaf_persist_log_buffer buf;
+    struct smoothaf_persist_log_batch batch;
+    int32_t payload[6] = {1, 2, 3, 4, 5, 6};
+
+    reset_logger(&buf);
+    smoothaf_log_fio_init(&fio);
+    smoothaf_persist_logger_set_enabled(&buf, true);
+    smoothaf_log_fio_request_enabled(&fio, true);
+    ASSERT_TRUE(smoothaf_log_fio_service(&fio, &buf, &batch),
+                "disable-drain session file opens");
+    smoothaf_persist_log_record(&buf, 4200, SMOOTHAF_PERSIST_LOG_COMMAND, 1,
+                                payload);
+    smoothaf_log_fio_request_enabled(&fio, false);
+    ASSERT_TRUE(smoothaf_log_fio_service(&fio, &buf, &batch),
+                "disable request drains accepted record");
+    ASSERT_EQ(smoothaf_persist_log_get_fill(&buf), 0u,
+              "disable request does not strand queued records");
+    ASSERT_TRUE(fio.enabled && fio.config_pending,
+                "disable remains pending until drain completion is observed");
+    ASSERT_TRUE(smoothaf_log_fio_service(&fio, &buf, &batch),
+                "disable request completes after drain");
+    ASSERT_FALSE(fio.enabled, "effective FIO disables after queued records drain");
+    ASSERT_FALSE(fio.current_file != NULL, "disable closes the session file");
     PASS();
 }
 
@@ -1238,6 +1332,50 @@ static void test_fio_backend(void) {
     ASSERT_TRUE(smoothaf_log_fio_service(&fio, &buf, &batch), "card recovery retries");
     ASSERT_EQ(smoothaf_persist_log_get_fill(&buf), 0u, "card recovery drains retained record");
 
+    smoothaf_log_fio_set_enabled(&fio, false);
+    PASS();
+}
+
+static void test_fio_session_allocation_and_exhaustion(void)
+{
+    TEST("fio_session_allocation_and_exhaustion");
+    struct smoothaf_log_fio_backend fio;
+    struct smoothaf_persist_log_buffer buf;
+    struct smoothaf_persist_log_batch batch;
+    int32_t payload[6] = {1, 2, 3, 4, 5, 6};
+    char filename[64];
+
+    reset_logger(&buf);
+    smoothaf_log_fio_init(&fio);
+    smoothaf_persist_logger_set_enabled(&buf, true);
+    smoothaf_log_fio_set_enabled(&fio, true);
+    fio.max_files = 3;
+    snprintf(filename, sizeof(filename), "ML/LOGS/SMTH000.LOG");
+    { FILE *f = fopen(filename, "wb"); ASSERT_TRUE(f != NULL, "historical file 000 created"); if (f) fclose(f); }
+    snprintf(filename, sizeof(filename), "ML/LOGS/SMTH002.LOG");
+    { FILE *f = fopen(filename, "wb"); ASSERT_TRUE(f != NULL, "historical file 002 created"); if (f) fclose(f); }
+    smoothaf_persist_log_record(&buf, 7000, SMOOTHAF_PERSIST_LOG_COMMAND, 1, payload);
+    ASSERT_TRUE(smoothaf_log_fio_service(&fio, &buf, &batch), "gap allocation serviced");
+    ASSERT_STREQ(fio.current_filename, "SMTH001.LOG", "allocator selects deterministic gap");
+    ASSERT_EQ(fio.total_files_written, 1u, "gap creates one session file");
+    smoothaf_log_fio_set_enabled(&fio, false);
+
+    reset_logger(&buf);
+    smoothaf_log_fio_init(&fio);
+    smoothaf_persist_logger_set_enabled(&buf, true);
+    smoothaf_log_fio_set_enabled(&fio, true);
+    fio.max_files = 3;
+    for (int index = 0; index < 3; ++index) {
+        snprintf(filename, sizeof(filename), "ML/LOGS/SMTH%03d.LOG", index);
+        FILE *f = fopen(filename, "wb");
+        ASSERT_TRUE(f != NULL, "occupied historical file created");
+        if (f) fclose(f);
+    }
+    smoothaf_persist_log_record(&buf, 7001, SMOOTHAF_PERSIST_LOG_COMMAND, 1, payload);
+    ASSERT_TRUE(smoothaf_log_fio_service(&fio, &buf, &batch), "exhaustion is serviced");
+    ASSERT_EQ(fio.max_files_reached, 1u, "max-files exhaustion is explicit");
+    ASSERT_EQ(fio.last_error, -2, "max-files result is retained");
+    ASSERT_EQ(smoothaf_persist_log_get_fill(&buf), 1u, "exhaustion retains queued record");
     smoothaf_log_fio_set_enabled(&fio, false);
     PASS();
 }
@@ -1311,7 +1449,9 @@ int main(void) {
     test_timestamp_wrap_around();
     test_logging_off_no_interference();
     test_specific_events();
+    test_control_state_v1_contract();
     test_movie_gate_reject_contract();
+    test_adaptive_v1_contract();
     test_semantic_result_values();
     test_small_batches();
     test_flush_batch();
@@ -1319,6 +1459,8 @@ int main(void) {
     test_fio_configuration_and_lifecycle();
     test_fio_task_loop_reproduction_snapshot();
     test_fio_open_failure_and_counter_contract();
+    test_fio_disable_drains_queued_records();
+    test_fio_session_allocation_and_exhaustion();
     test_fio_backend();
     test_struct_sizes();
 

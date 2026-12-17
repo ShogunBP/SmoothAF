@@ -84,10 +84,6 @@ def test_diagnostic_update_callbacks_are_read_only_and_safe_before_init():
         "smoothaf_runtime_last_take_update",
         "smoothaf_runtime_first_error_update",
         "smoothaf_runtime_error_update",
-        "smoothaf_runtime_code_identity_update",
-        "smoothaf_runtime_data_identity_update",
-        "smoothaf_build_code_identity_update",
-        "smoothaf_build_data_identity_update",
     )
     forbidden = (
         "smoothaf_lock(", "take_semaphore(", "give_semaphore(",

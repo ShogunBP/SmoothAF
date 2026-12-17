@@ -8,6 +8,89 @@
  * controller transition ordering and its accepted/failed-command bookkeeping.
  * Host tests use the same functions instead of reproducing the adapter. */
 
+static inline void smoothaf_episode_configure_adaptive(
+    struct smoothaf_vlog_af *af, int enabled, int confidence,
+    int texture_valid, int blur_confirmed, int extreme_step,
+    int medium_step, int fine_step, int legacy_step, int command_budget)
+{
+    /* Stage selection is a Current Vlog feature.  Do not silently change
+     * Legacy HC, Adaptive HC, or Normal AF budgets when the menu is enabled;
+     * those controllers reserve their own command/position state. */
+    af->adaptive_enabled = enabled &&
+        af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG ? 1 : 0;
+    af->classic_hold_enabled = !af->adaptive_enabled &&
+        af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG ? 1 : 0;
+    af->adaptive_confidence = confidence ? 1 : 0;
+    af->adaptive_texture_valid = texture_valid ? 1 : 0;
+    af->adaptive_blur_confirmed = blur_confirmed ? 1 : 0;
+    af->adaptive_requested_initial_step = extreme_step;
+    af->adaptive_requested_medium_step = medium_step;
+    af->adaptive_requested_fine_step = fine_step;
+    af->episode_step = smoothaf_stage_effective_step(
+        legacy_step, SMOOTHAF_STAGE_MEDIUM_CANDIDATE);
+    /* Extreme travel is logical distance; its physical chunks remain legal
+     * step 1..3.  Medium/Fine retain their independent physical settings.
+     * Vlog Step is not an Adaptive Stages fallback when the feature is ON. */
+    af->adaptive_initial_step = smoothaf_stage_effective_step(
+        SMOOTHAF_STAGE_MEDIUM_CANDIDATE, SMOOTHAF_STAGE_MEDIUM_CANDIDATE);
+    af->adaptive_medium_step = smoothaf_stage_effective_step(
+        medium_step, SMOOTHAF_STAGE_MEDIUM_CANDIDATE);
+    af->adaptive_fine_step = smoothaf_stage_effective_step(
+        fine_step, SMOOTHAF_STAGE_FINE_CANDIDATE);
+    /* This is the episode-boundary latch.  Never read the menu variable from
+     * the command path: a menu edit must affect only the next episode. */
+    af->adaptive_budget_configured = command_budget;
+    af->adaptive_budget_snapshot = smoothaf_stage_effective_budget(command_budget);
+    af->adaptive_extreme_budget = af->adaptive_budget_snapshot;
+    af->adaptive_command_budget = af->adaptive_budget_snapshot;
+    af->adaptive_stage = SMOOTHAF_STAGE_REACQUIRE;
+    af->adaptive_previous_stage = SMOOTHAF_STAGE_REACQUIRE;
+    af->adaptive_trend = 0;
+    af->adaptive_previous_trend = 0;
+    af->adaptive_overshoot = 0;
+    af->adaptive_movements = 0;
+    af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_SEARCHING;
+    af->adaptive_confirmations = 0;
+    af->adaptive_loss_observations = 0;
+    af->adaptive_candidate_score = 0;
+    af->adaptive_candidate_position = 0;
+    af->adaptive_candidate_trend = 0;
+    af->adaptive_candidate_stable = 0;
+    af->adaptive_candidate_texture = 0;
+    af->adaptive_candidate_confidence = 0;
+    af->adaptive_reacquire_reason = 0;
+    af->adaptive_extreme_travel = smoothaf_stage_effective_extreme_travel(
+        extreme_step, SMOOTHAF_STAGE_MEDIUM_CANDIDATE);
+    af->adaptive_requested_extreme_travel = extreme_step;
+    smoothaf_stage_travel_begin(&af->adaptive_travel,
+                                af->adaptive_extreme_travel, legacy_step);
+}
+
+static inline void smoothaf_episode_mark_adaptive_blur(
+    struct smoothaf_vlog_af *af, int confidence)
+{
+    if (!af->adaptive_enabled) return;
+    af->adaptive_blur_confirmed = 1;
+    af->adaptive_confidence = confidence ? 1 : 0;
+    af->adaptive_texture_valid = confidence ? 1 : 0;
+}
+
+static inline int smoothaf_episode_adaptive_stage(
+    const struct smoothaf_vlog_af *af)
+{
+    struct smoothaf_stage_history history;
+    history.trend = af->adaptive_trend;
+    history.previous_trend = af->adaptive_previous_trend;
+    history.confidence = af->adaptive_confidence;
+    history.texture_valid = af->adaptive_texture_valid;
+    history.movement_count = af->adaptive_movements;
+    history.blur_confirmed = af->adaptive_blur_confirmed;
+    history.overshoot = af->adaptive_overshoot;
+    history.extreme_travel_remaining = af->adaptive_travel.remaining;
+    history.previous_stage = af->adaptive_previous_stage;
+    return smoothaf_stage_select_adaptive(&history);
+}
+
 static inline void smoothaf_episode_controller_init(
     struct smoothaf_vlog_af *af, int step)
 {
@@ -16,6 +99,7 @@ static inline void smoothaf_episode_controller_init(
     if (af->controller_initialized) return;
     af->controller_initialized = 1;
     af->controller_step = step;
+    af->episode_step = step;
     af->command_step = step;
     if (algorithm == SMOOTHAF_ALGORITHM_LEGACY_HC)
     {
@@ -53,6 +137,8 @@ static inline void smoothaf_episode_commit_move(
 {
     af->direction = direction;
     af->command_step = step;
+    if (af->adaptive_enabled && af->adaptive_stage == SMOOTHAF_STAGE_EXTREME)
+        smoothaf_stage_travel_commit(&af->adaptive_travel);
     if (af->auto_probe_enabled && !af->auto_probe_done)
         smoothaf_vlog_af_auto_commit_move(af);
     smoothaf_vlog_af_record_command(af, now);
@@ -113,6 +199,12 @@ static inline int smoothaf_episode_on_auto_score(
     {
         af->initial_score = score;
         smoothaf_episode_finish_auto_probe(af);
+        /* AUTO establishes direction only.  Do not let its four probe
+         * measurements consume the adaptive EXTREME/MEDIUM/FINE history. */
+        af->adaptive_movements = 0;
+        af->adaptive_trend = 0;
+        af->adaptive_previous_trend = 0;
+        af->adaptive_overshoot = 0;
     }
     return result;
 }
@@ -139,6 +231,8 @@ static inline void smoothaf_episode_rollback_move(
     struct smoothaf_vlog_af *af, int direction, int step)
 {
     int algorithm = af->algorithm;
+    if (af->adaptive_enabled && af->adaptive_stage == SMOOTHAF_STAGE_EXTREME)
+        smoothaf_stage_travel_rollback(&af->adaptive_travel);
     if (af->auto_probe_enabled && !af->auto_probe_done) return;
     if (algorithm == SMOOTHAF_ALGORITHM_LEGACY_HC)
     {
@@ -186,17 +280,66 @@ static inline int smoothaf_episode_next_command(
     int controller_step, int *direction, int *step)
 {
     int algorithm = af->algorithm;
+    int adaptive_step;
+    int effective_controller_step = af->adaptive_enabled &&
+                                    smoothaf_stage_step_valid(af->episode_step)
+                                  ? af->episode_step : controller_step;
+    /* Candidate confirmation and confirmed HOLD are stationary observations.
+     * Keep this before stage selection so a passive lifecycle cannot be turned
+     * into a movement by a stale trend or texture flag. */
+    if (af->adaptive_enabled &&
+        af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
+        (af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CANDIDATE ||
+         af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CONVERGED ||
+          af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_REACQUIRE))
+        return 2;
+    if (smoothaf_vlog_af_classic_hold_active(af) &&
+        (af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CANDIDATE ||
+         af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED ||
+         af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_REACQUIRE))
+        return 2;
+    /* AUTO and recovery remain separate physical paths. */
+    if (af->adaptive_enabled && af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG &&
+        (af->auto_probe_done || !af->auto_probe_enabled))
+    {
+        af->adaptive_previous_stage = af->adaptive_stage;
+        af->adaptive_stage = smoothaf_episode_adaptive_stage(af);
+        if (af->adaptive_previous_stage == SMOOTHAF_STAGE_EXTREME &&
+            af->adaptive_stage != SMOOTHAF_STAGE_EXTREME)
+            smoothaf_stage_travel_abort(&af->adaptive_travel);
+        adaptive_step = smoothaf_stage_configured_step(
+            af->adaptive_stage, af->adaptive_initial_step,
+            af->adaptive_medium_step, af->adaptive_fine_step,
+            effective_controller_step);
+        if (adaptive_step > 0)
+        {
+            if (af->adaptive_stage == SMOOTHAF_STAGE_EXTREME &&
+                af->adaptive_travel.remaining > 0)
+            {
+                if (!smoothaf_stage_travel_next(&af->adaptive_travel,
+                                                &adaptive_step))
+                    return 2;
+            }
+            if (direction) *direction = af->direction;
+            if (step) *step = adaptive_step;
+            return 1;
+        }
+        /* HOLD is passive until a future monitor-side observation exists. A
+         * low-confidence REACQUIRE is also passive; usable evidence reopens
+         * SEARCHING and permits the normal bounded refinement path. */
+        return 2;
+    }
     if (!af->auto_probe_done &&
         smoothaf_vlog_af_auto_needs_move(af, direction_setting, probe_step,
                                          direction, step))
         return 1;
-    smoothaf_episode_controller_init(af, controller_step);
+    smoothaf_episode_controller_init(af, effective_controller_step);
     if (algorithm == SMOOTHAF_ALGORITHM_LEGACY_HC)
     {
         if (!af->controller_pending) return 0;
         af->controller_pending = 0;
         if (direction) *direction = af->legacy_controller.dir;
-        if (step) *step = controller_step;
+        if (step) *step = effective_controller_step;
         return 1;
     }
     if (algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC)
@@ -212,8 +355,34 @@ static inline int smoothaf_episode_next_command(
                                             direction, step);
     }
     if (direction) *direction = af->direction;
-    if (step) *step = controller_step;
+    if (step) *step = effective_controller_step;
     return 1;
+}
+
+static inline void smoothaf_episode_record_classic_hold_result(
+    struct smoothaf_vlog_af *af, int score)
+{
+    (void)smoothaf_vlog_af_classic_hold_result(af, score);
+}
+
+static inline void smoothaf_episode_record_adaptive_result(
+    struct smoothaf_vlog_af *af, int score)
+{
+    (void)score;
+    if (!af->adaptive_enabled) return;
+    af->adaptive_previous_trend = af->adaptive_trend;
+    af->adaptive_trend = af->score_delta;
+    af->adaptive_confidence = 1;
+    af->adaptive_texture_valid = 1;
+    af->adaptive_overshoot = af->adaptive_trend < 0;
+    if (af->adaptive_movements != INT32_MAX)
+        af->adaptive_movements++;
+    /* A positive response followed by a non-negative, near-best observation
+     * opens a stationary confirmation window.  No command is reserved here. */
+    if (af->adaptive_trend <= 0 || af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_REACQUIRE)
+        smoothaf_vlog_af_adaptive_candidate_begin(af, score, af->adaptive_trend);
+    /* Update the adaptive history after the canonical result recorder has
+     * advanced the score baseline. */
 }
 
 static inline void smoothaf_episode_prepare_score(
@@ -229,6 +398,9 @@ static inline void smoothaf_episode_prepare_score(
         af->best = score;
         af->best_position = af->current_position;
     }
+    /* Adaptive movement history is owned by the result path.  This helper is
+     * also used by AUTO and non-adaptive controllers, so it must not count a
+     * result that the production Current Vlog path will record separately. */
     af->state = SMOOTHAF_VLOG_AF_PROBING;
 }
 

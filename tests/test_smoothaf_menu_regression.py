@@ -4,188 +4,217 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "smoothaf.c"
 EPISODE_SOURCE = ROOT / "src" / "smoothaf_episode.h"
+STAGE_SOURCE = ROOT / "src" / "smoothaf_stage.h"
+MEASUREMENT_SOURCE = ROOT / "src" / "smoothaf_measurement.h"
+MEASURE_TASK_SOURCE = ROOT / "src" / "smoothaf_measure_task.h"
 
 
 def test_menu_shape_and_lifecycle():
     source = SOURCE.read_text(encoding="utf-8")
     episode_source = EPISODE_SOURCE.read_text(encoding="utf-8")
-    implementation = source + "\n" + episode_source
+    stage_source = STAGE_SOURCE.read_text(encoding="utf-8")
+    measurement_source = MEASUREMENT_SOURCE.read_text(encoding="utf-8")
+    measure_task_source = MEASURE_TASK_SOURCE.read_text(encoding="utf-8")
+    implementation = source + "\n" + episode_source + "\n" + stage_source + "\n" + measurement_source + "\n" + measure_task_source
     menu = source.split("static struct menu_entry smoothaf_menu[] =", 1)[1]
     menu = menu.split("static unsigned int smoothaf_init", 1)[0]
     assert "MENU_EOL" in menu
+
+    # The registered root is deliberately flat and has exactly eleven entries.
     top_names = [
-        "Enable", "Vlog Monitor", "Diagnostic", "AF Performance",
-        "Monitor Performance", "Algorithm Performance", "Focus Test",
-        "Status", "STOP", "PANIC / Emergency Stop", "Rearm Safe Mode",
-        "Build Info",
+        "Enable", "AF Controller", "AF Operation", "Monitoring", "Start AF",
+        "Smart AF", "Classic AF", "Timing", "Focus Tests", "Logger / FIO",
+        "Diagnostics",
     ]
+    direct_names = re.findall(r'^    \{ \.name = "([^"]+)"', menu, re.MULTILINE)
+    assert direct_names == top_names
     top_positions = [menu.index('{ .name = "' + name + '"') for name in top_names]
     assert top_positions == sorted(top_positions)
-    assert top_names[0] == "Enable"
-    assert top_names[-4:] == ["STOP", "PANIC / Emergency Stop", "Rearm Safe Mode", "Build Info"]
+    assert '"STOP"' in menu and menu.index('{ .name = "STOP"') > menu.index('{ .name = "Diagnostics"')
+    assert 'CHOICES("Smart AF", "Classic AF")' in menu
+    assert 'CHOICES("Legacy HC", "Adaptive HC", "Normal AF")' in menu
+    assert 'static int smoothaf_controller_selection;' in source
+    assert 'static int smoothaf_controller_root_selection;' in source
+    assert 'CHOICES("OFF", "DRY RUN", "ACTIVE", "ACTIVE CONTINUOUS")' in menu
+    assert 'static CONFIG_INT("smoothaf.vlog_af_mode"' in source
+    assert 'static CONFIG_INT("smoothaf.operation_mode"' in source
+    assert 'SMOOTHAF_OPERATION_AUTO' in source and 'SMOOTHAF_OPERATION_EPISODE' in source
+    assert 'static CONFIG_INT("smoothaf.vlog_algorithm"' in source
+    assert 'static CONFIG_INT("smoothaf.vlog_algorithm_pending"' in source
+    assert 'static CONFIG_INT("smoothaf.adaptive_stages"' in source
+    assert '"Adaptive Stages", .priv' not in menu
+    assert 'smoothaf_controller_from_config' in source
+    assert 'smoothaf_controller_for_state' in source
+    assert 'smoothaf_adaptive_stages_pending_flag' in source
+    assert source.count('CONFIG_INT(') == source.count('MODULE_CONFIG(')
+    assert 'static CONFIG_INT("smoothaf.overlay_enabled", smoothaf_overlay_enabled, 0);' in source
+    assert source.count('CONFIG_INT(') == 30
+    assert source.count('MODULE_CONFIG(') == 30
+    assert 'smoothaf_overlay_enabled = smoothaf_overlay_enabled ? 1 : 0;' in source
+    assert 'smoothaf_overlay_deinitializing = 1;' in source
 
-    vlog = menu.split('{ .name = "Vlog Monitor"', 1)[1].split("MENU_EOL", 1)[0]
-    assert '"Sample Int"' in vlog
-    assert '"Vlog Metric"' in vlog
-    assert '"Vlog Step"' in vlog
-    assert '"AF Algorithm"' in vlog
-    assert '"AF Direction"' in vlog
-    assert 'CHOICES("AUTO", "A", "B")' in vlog
-    assert '"Movie Active Exp"' in vlog
-    assert '"Movie Active Experimental"' not in vlog
-    assert 'static CONFIG_INT("smoothaf.movie_active_experimental"' in source
-    assert '"Far Focus Recovery"' in vlog
-    assert '.priv = &smoothaf_far_focus_recovery' in vlog
-    assert 'MENU_SET_VALUE("%s", smoothaf_far_focus_recovery ? "ON" : "OFF")' in source
-    assert '"Monitoring"' in vlog
-    assert '"Start/Stop Monitoring"' not in vlog
-    assert vlog.index('"Monitoring"') < vlog.index('"Start New AF Episode"')
-    assert vlog.index('"Start New AF Episode"') < vlog.index('"Vlog AF Mode"')
-    assert 'smoothaf_monitor_toggle_update' in source
-    assert 'smoothaf_monitor_task_state_name_for(' in source
-    assert vlog.index('"Sample Int"') < vlog.index('"Session State"')
-    assert vlog.index('"Session State"') < vlog.index('"AF State"') < vlog.index('"Monitor Status"')
-    assert '"STOP"' not in vlog
-    assert '"PANIC / Emergency Stop"' not in vlog
-    assert '"Rearm Safe Mode"' not in vlog
-    assert '"Sampling Interval"' not in menu
+    operation = menu.split('{ .name = "AF Operation"', 1)[1].split('    { .name = "Monitoring"', 1)[0]
+    for name in ('"Mode"', '"AF Mode"', '"Operation Status"', '"Episode Status"'):
+        assert name in operation
+    assert 'smoothaf_monitor_toggle_select' in source
+    assert 'smoothaf_start_af_select' in source
 
-    focus_test = menu.split('{ .name = "Focus Test"', 1)[1].split("MENU_EOL", 1)[0]
-    for name in (
-        '"Start Focus Test"', '"AF Algorithm"', '"Test Metric"', '"Test Step"',
-        '"Test Direction"', '"AUTO"', '"A"', '"B"', '"Test Status"',
-        '"Test Result"', '"AUTO Result"', '"AUTO CMDs"', '"AUTO Scores"',
-        '"AUTO Deltas"', '"Test Duration"',
-    ):
-        assert name in focus_test
-    assert '"AF Mode"' not in focus_test
-    assert '"Sharpness Metric"' not in focus_test
-    assert '"Step Size"' not in focus_test
+    smart = menu.split('{ .name = "Smart AF"', 1)[1].split('    { .name = "Classic AF"', 1)[0]
+    classic = menu.split('{ .name = "Classic AF"', 1)[1].split('    { .name = "Timing"', 1)[0]
+    for name in ('"AF Direction"', '"AF Metric"', '"Adaptive Budget"', '"Extreme Travel"',
+                 '"Medium Step"', '"Fine Step"', '"Far Focus Recovery"',
+                 '"Current Block"', '"Last EP Reason"'):
+        assert name in smart
+    for name in ('"Classic Controller"', '"AF Direction"', '"AF Metric"', '"Vlog Step"', '"AF CMD Limit"',
+                 '"Far Focus Recovery"', '"Classic Status"', '"CMDs Used / Left"',
+                 '"Current Block"', '"Last EP Reason"'):
+        assert name in classic
 
-    for name in (
-        '"AF CMDs This EP"', '"AUTO Probe CMDs"', '"Algorithm CMDs"',
-        '"Next EP Block"', '"AF CD Remain"',
-        '"AF Session"', '"EP Result"', '"AF EPs Done"', '"AF Armed"',
-        '"Blur Recheck"', '"AF Last Dir"', '"SAD Score"', '"Lap Score"',
-        '"Actual Int"', '"REC State"', '"Algorithm"', '"Search Dir"',
-        '"Converge Why"', '"EP Summary"', '"Log Page"', '"Log Entry"',
-        '"Focus Step"', '"STOP"', '"PANIC / Emergency Stop"',
-    ):
-        assert name in menu
+    timing = menu.split('{ .name = "Timing"', 1)[1].split('    { .name = "Focus Tests"', 1)[0]
+    for name in ('"Monitor Interval"', '"Configured Interval"', '"Post-Move Settle"',
+                 '"Actual Interval"', '"Processing Duration"', '"Average Duration"',
+                 '"Maximum Duration"'):
+        assert name in timing
+    assert '"Sample Int"' not in timing
+
+    focus_tests = menu.split('{ .name = "Focus Tests"', 1)[1].split('    { .name = "Logger / FIO"', 1)[0]
+    for name in ('"Measure"', '"Measure Result"', '"D1 Collect"', '"D1 Cadence"',
+                 '"D1 Status"', '"Focus Step"', '"Manual Direction"', '"Focus Test"',
+                 '"Test Controller"', '"AUTO Result"', '"AUTO Commands"',
+                 '"Best Logical Position"'):
+        assert name in focus_tests
+    assert '"AF Algorithm"' not in focus_tests
+
+    logger = menu.split('{ .name = "Logger / FIO"', 1)[1].split('    { .name = "Diagnostics"', 1)[0]
+    for name in ('"Persistent Logger"', '"Logger FIO Enable"', '"Debug Logging"',
+                 '"Logger Max File KB"', '"Logger Max Files"', '"Logger Status"',
+                 '"RAM Log Viewer"', '"Episode History"', '"SMTH000.LOG'):
+        if name == '"SMTH000.LOG':
+            assert 'SMTH000.LOG' in logger
+        else:
+            assert name in logger
+
+    diagnostics = menu.split('{ .name = "Diagnostics"', 1)[1]
+    for name in ('"Status"', '"LiveView Overlay"', '"STOP"', '"Build Info"', '"AF Performance"',
+                 '"Monitor Performance"', '"Algorithm Performance"',
+                 '"Runtime Diagnostics"'):
+        assert name in diagnostics
+    assert 'smoothaf_runtime_menu' in diagnostics
+    overlay = diagnostics.split('"LiveView Overlay"', 1)[1].split('"STOP"', 1)[0]
+    assert '"Overlay Enable"' in overlay and '"Overlay Status"' in overlay
+    assert 'smoothaf_overlay_enable_select' in source
+    assert 'smoothaf_overlay_status_update' in source
+    assert 'get_yuv422_vram' not in overlay
+    assert 'smoothaf_enabled = 0' not in overlay
+    assert 'smoothaf_request_episode_stop' not in overlay
+    assert 'smoothaf_overlay_enabled' in overlay
+    assert 'redraw()' in source
+    assert 'BMP_LOCK' in source
+    assert 'liveview_display_idle' in source
+    assert 'menu_active_and_not_hidden' in source
 
     assert 'menu_add("SmoothAF Runtime", smoothaf_runtime_init_menu, COUNT(smoothaf_runtime_init_menu));' in source
     assert 'menu_add("SmoothAF", smoothaf_menu, COUNT(smoothaf_menu));' in source
     assert 'menu_remove("SmoothAF Runtime", smoothaf_runtime_init_menu, COUNT(smoothaf_runtime_init_menu));' in source
     assert 'menu_remove("SmoothAF", smoothaf_menu, COUNT(smoothaf_menu));' in source
     assert 'static struct menu_entry smoothaf_runtime_init_menu[] =' in source
-    assert 'static struct menu_entry smoothaf_runtime_root_menu[] =' not in source
     runtime_init_menu = source.split(
         "static struct menu_entry smoothaf_runtime_init_menu[] =", 1
     )[1].split("static struct menu_entry smoothaf_menu[] =", 1)[0]
     runtime_init_body = runtime_init_menu.rsplit("};", 1)[0]
-    # These entries are passed directly to menu_add/menu_remove. Legacy walks
-    # exactly COUNT entries, so a MENU_EOL sentinel would be treated as an
-    # entry and would trip ASSERT(new_entry->name) on the final iteration.
     assert "MENU_EOL" not in runtime_init_body
-    assert runtime_init_menu.count('{ .name = "') == 14
+    assert runtime_init_menu.count('{ .name = "') == 12
     operational_menu = source.split(
         "static struct menu_entry smoothaf_menu[] =", 1
     )[1].split("static unsigned int smoothaf_init(void)", 1)[0]
-    # Nested children are sentinel-terminated; only the directly registered
-    # root must be count-safe. Build Info is its final root entry.
-    assert '{ .name = "Build Info", .update = smoothaf_build_info_update,' in operational_menu
     assert operational_menu.rstrip().endswith('};')
     init = source.rsplit("static unsigned int smoothaf_init(void)", 1)[1]
     runtime_add = init.index('menu_add("SmoothAF Runtime", smoothaf_runtime_init_menu, COUNT(smoothaf_runtime_init_menu));')
     sem_create = init.index('smoothaf_sem = create_named_semaphore("smoothaf_sem", 1);')
     operational_add = init.index('menu_add("SmoothAF", smoothaf_menu, COUNT(smoothaf_menu));')
     assert runtime_add < sem_create < operational_add
+    assert 'smoothaf_can_start(smoothaf_enabled' in source
+    assert 'smoothaf_disable_runtime();' in source
+    assert 'smoothaf_request_episode_stop();' in source
+    assert 'smoothaf_authorization_invalidate(&smoothaf_authorization);' in source
+    assert 'smoothaf_authorization_expired(&smoothaf_authorization)' in source
+    assert 'smoothaf_monitor_toggle_update' in source
+    assert 'smoothaf_af_episode_lifecycle_update' in source
+    assert 'smoothaf_af_no_episode_cancellations_update' in source
+    assert 'smoothaf_monitor_configured_interval_update' in source
+    assert 'smoothaf_monitor_task_state_name_for(' in source
+    assert 'static int smoothaf_movie_active_experimental;' in source
+    assert 'MODULE_CONFIG(smoothaf_logger_fio_enabled)' not in source
+    assert 'smoothaf_panic_latch' not in source
+    assert 'smoothaf_panic_rearm' not in source
+    for callback in (
+        'smoothaf_logger_fill_update', 'smoothaf_logger_dropped_update',
+        'smoothaf_episode_summary_update', 'smoothaf_diag_page_update',
+        'smoothaf_d1_status_update', 'smoothaf_build_info_update',
+    ):
+        assert callback in source
     for forbidden in (
         '"Canon AF Assist"', '"Trigger Canon AF"', '"lens_autofocus"',
         '"PTP_AF_START"', '"lens_setup_af"', '"module_send_keypress"',
         '"Export AF Log"', '"Test SD Write"', '"Test Root Create"',
-        '"Test Root Edit"', '"Test File Paths"', '"Path Entry"',
-        '"Path Result"', 'FIO_CreateFile(', 'FIO_WriteFile(', 'FIO_CloseFile(',
+        'FIO_CreateFile(', 'FIO_WriteFile(', 'FIO_CloseFile(',
     ):
         assert forbidden not in source
-    assert 'smoothaf_af_assist' not in source
-    assert 'SMOOTHAF_ENABLE_FILESYSTEM_DIAGNOSTICS' not in source
-    for logger_menu_name in (
-        '"Persistent Logger"', '"Logger FIO Enable"',
-        '"Logger Max File KB"', '"Logger Max Files"',
-        '"Logger Fill Level"', '"Logger Dropped"',
-    ):
-        assert logger_menu_name in menu
-    assert 'smoothaf_log_' in source
-    assert 'smoothaf_diag_' in source
-    assert '#include "smoothaf_diagnostics.h"' in source
-    assert 'smoothaf_telemetry' in source
-    assert 'smoothaf_monitor_task' in source
-    assert 'smoothaf_task_stop_requested' in source
-    assert 'smoothaf_task_exited = 1;' in source
     assert 'lens_focus(direction, step, 1, 0)' in source
-    assert 'smoothaf_panic_latch' in source
-    assert 'smoothaf_panic_rearm' in source
-    assert 'smoothaf_can_start(smoothaf_enabled' in source
+    assert 'SMOOTHAF_BUILD_ID' in source
     assert 'smoothaf_vlog_af_can_arm(' in source
     assert 'smoothaf_vlog_af_command_block_reason' in source
     assert 'smoothaf_vlog_af_commands_available' in source
-    assert 'SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT' in source
     assert 'smoothaf_vlog_af_should_probe_reference(' in source
-    assert 'smoothaf_vlog_af_should_acquire_continuous(' in source
-    assert 'SMOOTHAF_MONITOR_REF_PROVISIONAL' in source
     assert 'smoothaf_vlog_af_advance_cooldown(' in source
     assert 'smoothaf_vlog_af_timeout_due(' in source
     assert 'smoothaf_vlog_af_should_cancel(' in source
     assert 'smoothaf_vlog_af_uses_dry_run(' in source
-    assert 'smoothaf_vlog_af.mode != SMOOTHAF_VLOG_AF_DRY_RUN' in source
-    assert 'smoothaf_movie_dry_run_recording_allowed(' in source
-    assert 'SMOOTHAF_LOG_RECORDING' in source
-    assert 'smoothaf_movie_recording_transition(' in source
-    assert 'smoothaf_movie_recording_cbr' in source
-    assert 'smoothaf_movie_start_automatic' in source
-    assert 'smoothaf_movie_stop_automatic' in source
-    assert 'smoothaf_vlog_af_reset_session' in source
-    assert 'SMOOTHAF_BUILD_ID' in source
-    assert 'smoothaf_movie_automatic_session' in source
-    assert 'smoothaf_movie_start_pending' in source
-    assert 'smoothaf_movie_active_experimental = 0;' in source
-    assert 'smoothaf_build_info_update' in source
-    assert 'smoothaf_cancel_pending_measure(' in source
-    assert 'smoothaf_measure_route_for(' in source
-    assert 'smoothaf_diag_page_after_refresh(' in source
-    assert 'smoothaf_log_total(' in source
-    assert 'SMOOTHAF_LOG_MEASURE' in source
-    assert 'SMOOTHAF_LOG_CONTROLLER' in source
-    assert 'SMOOTHAF_LOG_ERROR' in source
-    assert 'SMOOTHAF_LOG_ABORT' in source
-    assert source.count('MENU_SET_HELP(') >= 8
-    assert 'smoothaf_af_direction_value()' in source
-    assert 'smoothaf_vlog_direction_for_episode()' in source
-    assert 'smoothaf_direction_value()' in source
-    assert source.count('smoothaf_af_direction_value()') >= 1
-    assert 'smoothaf_vlog_direction_migrate(' in source
-    assert 'SMOOTHAF_VLOG_DIRECTION_AUTO' in source
-    assert 'static CONFIG_INT("smoothaf.vlog_direction", smoothaf_vlog_direction, -1);' in source
-    assert 'smoothaf_vlog_af_auto_needs_move(' in implementation
-    assert 'smoothaf_vlog_af_auto_on_score(' in implementation
-    assert 'smoothaf_vlog_af_set_episode_limit(&smoothaf_vlog_af' in source
-    assert 'smoothaf_vlog_af_session_command_limit_for(' in source
-    assert 'config_var_was_changed(&smoothaf_step)' in source
-    assert 'smoothaf_test_step = config_var_was_changed(&smoothaf_step)' in source
-    assert 'smoothaf_vlog_step = config_var_was_changed(&smoothaf_step)' in source
-    assert 'MENU_SET_VALUE("%s", smoothaf_far_focus_recovery ? "ON" : "OFF")' in source
-    assert 'MENU_SET_HELP("phase=%s result=%s cmd=%d best=%d pos=%d moves=%d"' in source
-    assert 'smoothaf_measure_with_metric(smoothaf_test_metric' in source
-    assert 'smoothaf_measure_with_metric(smoothaf_vlog_metric' in source
-    assert 'smoothaf_move_with_step(dir, smoothaf_test_step)' in source
-    assert 'smoothaf_move_with_step(direction, smoothaf_vlog_step)' in source
-    assert 'MODULE_CONFIG(smoothaf_test_metric)' in source
-    assert 'MODULE_CONFIG(smoothaf_vlog_metric)' in source
-    assert 'MODULE_CONFIG(smoothaf_test_step)' in source
-    assert 'MODULE_CONFIG(smoothaf_vlog_step)' in source
-    assert 'MODULE_CONFIG(smoothaf_test_direction)' in source
+    assert 'smoothaf_persist_log_adaptive_state' in source
+    assert 'smoothaf_measure_task_run(&io, smoothaf_active_metric())' in source
+    assert 'smoothaf_stage_effective_budget' in stage_source
+    assert 'SMOOTHAF_STAGE_EXTREME_TRAVEL_MAX 5' in stage_source
+    assert 'SMOOTHAF_STAGE_BUDGET_MIN 1' in stage_source
+    assert 'SMOOTHAF_STAGE_BUDGET_DEFAULT 8' in stage_source
+    assert '"Current Block"' in diagnostics
+    assert '"Last EP Reason"' in diagnostics
+    assert 'SMOOTHAF_STAGE_BUDGET_EXTENDED 16' in stage_source
     assert re.search(r"struct smoothaf_telemetry\s*\{", (ROOT / "src" / "smoothaf_diagnostics.h").read_text())
+
+def test_controller_translation_and_pending_contract():
+    source = SOURCE.read_text(encoding="utf-8")
+    mapping = (source.split("static int smoothaf_controller_for_state", 1)[1].split(
+        "static int smoothaf_controller_from_config", 1
+    )[0] + (ROOT / "src" / "smoothaf_controller.h").read_text(encoding="utf-8"))
+    assert "SMOOTHAF_CONTROLLER_CLASSIC_VLOG" in mapping
+    assert "SMOOTHAF_ALGORITHM_CURRENT_VLOG" in mapping
+    assert "SMOOTHAF_CONTROLLER_LEGACY_HC" in mapping
+    assert "SMOOTHAF_ALGORITHM_LEGACY_HC" in mapping
+    assert "SMOOTHAF_CONTROLLER_ADAPTIVE_HC" in mapping
+    assert "SMOOTHAF_ALGORITHM_ADAPTIVE_HC" in mapping
+    assert "SMOOTHAF_CONTROLLER_NORMAL_AF" in mapping
+    assert "SMOOTHAF_ALGORITHM_NORMAL_AF" in mapping
+    reverse = (source.split("static int smoothaf_controller_from_config", 1)[1].split(
+        "static const char *smoothaf_controller_name_for", 1
+    )[0] + (ROOT / "src" / "smoothaf_controller.h").read_text(encoding="utf-8"))
+    assert "SMOOTHAF_CONTROLLER_ADAPTIVE" in reverse
+    assert "SMOOTHAF_CONTROLLER_CLASSIC_VLOG" in reverse
+    boundary = source.split("static void smoothaf_vlog_algorithm_apply_at_episode_boundary", 1)[1].split(
+        "static void smoothaf_vlog_algorithm_start_episode", 1
+    )[0]
+    assert "smoothaf_adaptive_stages_pending_flag" in boundary
+    assert "smoothaf_vlog_af.armed || smoothaf_vlog_af.awaiting_result" in boundary or \
+        "smoothaf_vlog_af.armed || smoothaf_vlog_af.awaiting_result ||" in boundary
+    assert "smoothaf_adaptive_stages_active = selected_adaptive" in boundary
+    summary = source.split("static void smoothaf_episode_summary_publish", 1)[1].split(
+        "static void smoothaf_episode_begin", 1
+    )[0]
+    assert "smoothaf_authorization_end_episode(&smoothaf_authorization);" in summary
+    assert "smoothaf_vlog_algorithm_apply_at_episode_boundary();" in summary
+    assert summary.index("smoothaf_authorization_end_episode") < summary.index(
+        "smoothaf_vlog_algorithm_apply_at_episode_boundary"
+    )
+    assert 'CONFIG_INT("smoothaf.controller' not in source
 
 
 def test_removed_integration_files_are_not_present():
@@ -228,21 +257,15 @@ def test_production_runtime_diagnostics_invariants():
     assert "READY INVARIANT" in source
     assert 'menu_add("SmoothAF Runtime", smoothaf_runtime_init_menu, COUNT(smoothaf_runtime_init_menu));' in init
     assert 'menu_add("SmoothAF", smoothaf_menu, COUNT(smoothaf_menu));' in init
-    assert source.count('"Code Identity"') == 3
-    assert source.count('"Data Identity"') == 3
+    assert '"Code Identity"' not in source
+    assert '"Data Identity"' not in source
     for callback in (
         "smoothaf_runtime_code_identity_update",
         "smoothaf_runtime_data_identity_update",
         "smoothaf_build_code_identity_update",
         "smoothaf_build_data_identity_update",
     ):
-        body = source.split("static MENU_UPDATE_FUNC(" + callback + ")", 1)[1].split("static ", 1)[0]
-        if "code" in callback:
-            assert "&smoothaf_init" in body
-            assert "&smoothaf_lock" in body
-        else:
-            assert "&smoothaf_sem" in body
-            assert "&smoothaf_runtime_sem_create_result" in body
+        assert callback not in source
 
     # The first runtime error is a latch: menu refreshes and later errors must
     # not clear or replace it.
@@ -258,6 +281,10 @@ def test_production_runtime_diagnostics_invariants():
     assert 'smoothaf_persist_log_get_flushed(&smoothaf_persist_log)' in source
     assert 'smoothaf_persist_fio.file_open_attempts' in source
     assert 'smoothaf_persist_fio.bytes_written' in source
+    assert 'smoothaf_persist_fio.current_filename' in source
+    assert 'smoothaf_persist_fio.last_error' in source
+    assert 'smoothaf_persist_fio.max_files_reached' in source
+    assert 'smoothaf_fio_task_exited' in source
     assert 'MENU_SET_VALUE("T=%u F=%u"' not in source
     assert 'MENU_SET_VALUE("G=%u F=%u"' not in source
 
@@ -316,7 +343,7 @@ def test_production_menu_and_task_start_paths():
     assert source.count(".priv = &smoothaf_logger_enabled") == 1
     assert source.count(".priv = &smoothaf_logger_fio_enabled") == 1
 
-    # Monitoring and Movie Active Exp leave task_exited to the common starter;
+    # Monitoring leaves task_exited to the common starter;
     # a failed semaphore acquisition therefore cannot leave a false 'active'
     # state behind before a task exists.
     assert "smoothaf_task_exited = 0;" not in monitor_select
@@ -332,6 +359,15 @@ def test_production_menu_and_task_start_paths():
     assert "smoothaf_task_exited = 0;" not in lock_failure
     assert "return 0;" in lock_failure
     assert "smoothaf_task_create_failed(&smoothaf_task_running" in start_task
+    measure_task = source.split(
+        "static void smoothaf_measure_task(void)\n{", 1
+    )[1].split("static uint32_t smoothaf_d1_cadence_value", 1)[0]
+    assert "smoothaf_measure_task_block_reason" in measure_task
+    measure_task_adapter = source.split(
+        "static int smoothaf_measure_task_block_reason(void *context)", 1
+    )[1].split("static void smoothaf_measure_task(void)", 1)[0]
+    assert "smoothaf_measure_block_reason(1)" in measure_task_adapter
+    assert "smoothaf_measure_block_reason(0)" not in measure_task_adapter
     assert "smoothaf_task_running = 0;" not in start_task
     assert "smoothaf_task_exited = 1;" not in start_task
     assert start_task.index("smoothaf_task_reserve(") < start_task.index(
@@ -350,7 +386,7 @@ def test_production_d1_lifecycle_synchronization():
     assert source.count("smoothaf_d1_gate_start_measurement(") == 1
     assert source.count("smoothaf_d1_end_task_owner(task_id)") >= 3
     assert source.count("smoothaf_d1_gate_signal_stop_urgent") >= 3
-    assert "smoothaf_d1_gate_signal_stop_urgent(&smoothaf_d1_gate, 1);" in source
+    assert "smoothaf_d1_gate_signal_stop_urgent(&smoothaf_d1_gate);" in source
     assert "smoothaf_d1_sync_stop_state();" in source
     assert "smoothaf_d1_gate_set_episode(&smoothaf_d1_gate, 1);" in source
     assert "smoothaf_d1_gate_set_episode(&smoothaf_d1_gate, 0);" in source
@@ -388,5 +424,6 @@ if __name__ == "__main__":
     test_production_d1_lifecycle_synchronization()
 
     test_menu_shape_and_lifecycle()
+    test_controller_translation_and_pending_contract()
     test_removed_integration_files_are_not_present()
     print("SmoothAF menu regression tests passed")
