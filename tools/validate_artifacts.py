@@ -7,6 +7,7 @@ deletes, or rewrites files.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import sys
 from dataclasses import dataclass
@@ -15,13 +16,11 @@ from typing import Iterable
 
 AUTHORIZED_CATEGORIES = {
     "versions",
-    "experimental",
-    "backups",
-    "reports",
     "releases",
-    "arm-verify",
+    "reports",
+    "archive",
 }
-AUTHORIZED_ROOT_FILES = {"README.md", ".gitkeep"}
+AUTHORIZED_ROOT_FILES = {"README.md", ".gitkeep", "VERSION"}
 REPORT_SUFFIXES = {".json", ".csv"}
 BACKUP_MARKERS = (".bak", ".backup", ".orig", ".old")
 METADATA_FILE = "ARTIFACT_METADATA.md"
@@ -34,6 +33,8 @@ REQUIRED_METADATA_FIELDS = (
     "SHA-256",
     "Status",
 )
+VERSION_DIR_RE = re.compile(r"^v[1-9][0-9]*\.0$")
+RELEASE_DIR_RE = re.compile(r"^v[0-9]+\.[0-9]{2,}$")
 STALE_REFERENCE_PATTERNS = (
     (re.compile(r"artifacts[\\/]v0\.[0-9]", re.IGNORECASE), "artifacts/versions/v<version>/"),
     (re.compile(r"artifacts[\\/]experimental[\\/]arm-verify", re.IGNORECASE), "artifacts/arm-verify/"),
@@ -60,63 +61,98 @@ def _files(path: Path) -> list[Path]:
     return [item for item in path.rglob("*") if item.is_file()]
 
 
-def _has_module(directory: Path) -> bool:
-    return any(item.is_file() and item.suffix.lower() == ".mo" for item in directory.rglob("*"))
-
-
-def _metadata_candidates(directory: Path) -> list[Path]:
-    candidates = [directory / METADATA_FILE]
-    candidates.extend(sorted(directory.glob("MANIFEST*.md")))
-    candidates.append(directory / "smoothaf_build_id.h")
-    return [candidate for candidate in candidates if candidate.is_file()]
+def _validate_version_file(artifacts_root: Path, violations: list[Violation]) -> None:
+    version_file = artifacts_root / "VERSION"
+    if not version_file.is_file():
+        return
+    text = version_file.read_text(encoding="utf-8", errors="replace").strip()
+    if not re.fullmatch(r"[0-9]+", text):
+        violations.append(
+            Violation(
+                _relative(version_file, artifacts_root),
+                f"VERSION must contain a single non-negative integer, got {text!r}",
+                "set artifacts/VERSION to a non-negative integer such as 0, 1, or 2",
+            )
+        )
 
 
 def _validate_metadata(directory: Path, artifact: Path, violations: list[Violation], root: Path) -> None:
     metadata = directory / METADATA_FILE
-    if metadata.is_file():
-        text = metadata.read_text(encoding="utf-8", errors="replace")
-        for field in REQUIRED_METADATA_FIELDS:
-            if not re.search(rf"(?:^|\n).*{re.escape(field)}\s*[:|]", text, re.IGNORECASE):
-                violations.append(
-                    Violation(
-                        _relative(metadata, root),
-                        f"metadata is missing the required field '{field}'",
-                        f"add '{field}: <value-or-unknown>' without changing the module",
-                    )
-                )
-        size_match = re.search(r"Size\s*[:|]\s*`?([0-9]+)", text, re.IGNORECASE)
-        if size_match and int(size_match.group(1)) != artifact.stat().st_size:
+    if not metadata.is_file():
+        violations.append(
+            Violation(
+                _relative(artifact, root),
+                "build has no ARTIFACT_METADATA.md",
+                f"add {METADATA_FILE} beside the module",
+            )
+        )
+        return
+
+    text = metadata.read_text(encoding="utf-8", errors="replace")
+    for field in REQUIRED_METADATA_FIELDS:
+        if not re.search(rf"(?:^|\n).*{re.escape(field)}\s*[:|]", text, re.IGNORECASE):
             violations.append(
                 Violation(
                     _relative(metadata, root),
-                    f"metadata size {size_match.group(1)} does not match {artifact.stat().st_size}",
+                    f"metadata is missing the required field '{field}'",
+                    f"add '{field}: <value-or-unknown>' without changing the module",
+                )
+            )
+    size_match = re.search(r"Size\s*[:|]\s*`?([0-9]+)", text, re.IGNORECASE)
+    if size_match and int(size_match.group(1)) != artifact.stat().st_size:
+        violations.append(
+            Violation(
+                _relative(metadata, root),
+                f"metadata size {size_match.group(1)} does not match {artifact.stat().st_size}",
+                "regenerate metadata from the existing module",
+            )
+        )
+    sha_match = re.search(r"SHA-256\s*[:|]\s*`?([0-9a-f]{64})", text, re.IGNORECASE)
+    if sha_match:
+        actual = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        if sha_match.group(1).lower() != actual:
+            violations.append(
+                Violation(
+                    _relative(metadata, root),
+                    "metadata SHA-256 does not match the module",
                     "regenerate metadata from the existing module",
                 )
             )
-        sha_match = re.search(r"SHA-256\s*[:|]\s*`?([0-9a-f]{64})", text, re.IGNORECASE)
-        if sha_match:
-            import hashlib
 
-            actual = hashlib.sha256(artifact.read_bytes()).hexdigest()
-            if sha_match.group(1).lower() != actual:
-                violations.append(
-                    Violation(
-                        _relative(metadata, root),
-                        "metadata SHA-256 does not match the module",
-                        "regenerate metadata from the existing module",
-                    )
-                )
-        return
 
-    if _metadata_candidates(directory):
-        return
-    violations.append(
-        Violation(
-            _relative(artifact, root),
-            "build has no provenance metadata",
-            f"add {METADATA_FILE} beside the module, or preserve a manifest/build-id header",
+def _validate_sha256_file(directory: Path, artifact: Path, violations: list[Violation], root: Path) -> None:
+    sha_file = directory / "SHA256.txt"
+    if not sha_file.is_file():
+        violations.append(
+            Violation(
+                _relative(directory, root),
+                "build has no SHA256.txt",
+                "generate the SHA256.txt checksum manifest",
+            )
         )
-    )
+        return
+
+    text = sha_file.read_text(encoding="utf-8", errors="replace")
+    match = re.search(r"([0-9a-fA-F]{64})", text)
+    if not match:
+        violations.append(
+            Violation(
+                _relative(sha_file, root),
+                "SHA256.txt does not contain a valid 64-character hex digest",
+                "regenerate SHA256.txt from the module",
+            )
+        )
+        return
+
+    actual = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    if match.group(1).lower() != actual:
+        violations.append(
+            Violation(
+                _relative(sha_file, root),
+                "SHA256.txt digest does not match the module",
+                "regenerate SHA256.txt from the module",
+            )
+        )
 
 
 def _validate_references(repo_root: Path, violations: list[Violation]) -> None:
@@ -159,7 +195,7 @@ def validate_artifacts(artifacts_root: Path, repo_root: Path | None = None) -> l
                 Violation(
                     _relative(item, artifacts_root),
                     "file is not authorized at the artifacts root",
-                    "place it under versions/, experimental/, backups/, reports/, releases/, or arm-verify/",
+                    "place it under versions/, releases/, reports/, or archive/",
                 )
             )
         elif item.is_dir() and item.name not in AUTHORIZED_CATEGORIES:
@@ -167,14 +203,18 @@ def validate_artifacts(artifacts_root: Path, repo_root: Path | None = None) -> l
                 Violation(
                     _relative(item, artifacts_root),
                     "unknown artifacts category",
-                    "use an authorized category or update docs/ARTIFACTS_POLICY.md first",
+                    "use an authorized category (versions, releases, reports, archive) or update docs/ARTIFACTS_POLICY.md first",
                 )
             )
+
+    _validate_version_file(artifacts_root, violations)
 
     for path in _files(artifacts_root):
         relative = path.relative_to(artifacts_root)
         parts = relative.parts
         category = parts[0] if parts else ""
+        if category == "archive":
+            continue
         suffix = path.suffix.lower()
         if suffix in REPORT_SUFFIXES and category != "reports":
             violations.append(
@@ -184,57 +224,73 @@ def validate_artifacts(artifacts_root: Path, repo_root: Path | None = None) -> l
                     "move reports to reports/<kind>/",
                 )
             )
-        if any(path.name.lower().endswith(marker) for marker in BACKUP_MARKERS) and category != "backups":
+        if any(path.name.lower().endswith(marker) for marker in BACKUP_MARKERS):
             violations.append(
                 Violation(
                     _relative(path, artifacts_root),
-                    "backup-looking file is outside backups/",
-                    "move historical copies to backups/<version-or-source>/",
+                    "backup-looking file is outside archive/",
+                    "move historical copies to archive/",
                 )
             )
         if suffix == ".mo":
-            if category == "versions" and (len(parts) < 3 or not re.fullmatch(r"v[0-9]+(?:\.[0-9]+)+", parts[1])):
+            if category == "versions" and (len(parts) != 3 or not VERSION_DIR_RE.fullmatch(parts[1]) or parts[2] != "smoothaf.mo"):
                 violations.append(
-                    Violation(_relative(path, artifacts_root), "version module is not under versions/<version>/", "use versions/v<major>.<minor>/")
+                    Violation(
+                        _relative(path, artifacts_root),
+                        "version module is not under versions/v<major>.0/smoothaf.mo",
+                        "use versions/v<major>.0/smoothaf.mo (major >= 1)",
+                    )
                 )
-            elif category == "experimental" and len(parts) < 3:
+            elif category == "releases" and (len(parts) != 3 or not RELEASE_DIR_RE.fullmatch(parts[1]) or parts[2] != "smoothaf.mo"):
                 violations.append(
-                    Violation(_relative(path, artifacts_root), "experimental module lacks an experiment stage", "use experimental/<stage-or-commit>/")
+                    Violation(
+                        _relative(path, artifacts_root),
+                        "release module is not under releases/v<major>.<seq>/smoothaf.mo",
+                        "use releases/v<major>.<seq>/smoothaf.mo (e.g. v0.01, v2.01)",
+                    )
                 )
             elif category == "reports":
                 violations.append(
-                    Violation(_relative(path, artifacts_root), "module is in the reports category", "place modules under versions/, experimental/, backups/, releases/, or arm-verify/")
-                )
-
-    for directory in sorted((artifacts_root / "versions").glob("*") if (artifacts_root / "versions").is_dir() else []):
-        if directory.is_dir():
-            modules = [item for item in directory.rglob("*.mo") if item.is_file()]
-            for module in modules:
-                _validate_metadata(directory, module, violations, artifacts_root)
-    arm_root = artifacts_root / "arm-verify"
-    if arm_root.is_dir():
-        for module in arm_root.rglob("*.mo"):
-            _validate_metadata(arm_root, module, violations, artifacts_root)
-    experimental_root = artifacts_root / "experimental"
-    if experimental_root.is_dir():
-        for stage in sorted(item for item in experimental_root.iterdir() if item.is_dir()):
-            modules = [item for item in stage.rglob("*.mo") if item.is_file()]
-            if modules and not _metadata_candidates(stage):
-                violations.append(
                     Violation(
-                        _relative(stage, artifacts_root),
-                        "experimental build has no provenance metadata",
-                        f"add {METADATA_FILE}, MANIFEST*.md, or smoothaf_build_id.h beside the build",
+                        _relative(path, artifacts_root),
+                        "module is in the reports category",
+                        "place modules under versions/ or releases/",
                     )
                 )
 
+    versions_root = artifacts_root / "versions"
+    if versions_root.is_dir():
+        for directory in sorted(item for item in versions_root.iterdir() if item.is_dir()):
+            if not VERSION_DIR_RE.fullmatch(directory.name):
+                violations.append(
+                    Violation(
+                        _relative(directory, artifacts_root),
+                        "version directory name does not match v<major>.0 (major >= 1)",
+                        "use versions/v<major>.0/ (e.g. v1.0, v2.0)",
+                    )
+                )
+                continue
+            for module in sorted(directory.rglob("*.mo")):
+                if module.is_file():
+                    _validate_metadata(directory, module, violations, artifacts_root)
+                    _validate_sha256_file(directory, module, violations, artifacts_root)
+
     releases_root = artifacts_root / "releases"
     if releases_root.is_dir():
-        for release in sorted(item for item in releases_root.iterdir() if item.is_dir()):
-            if any(item.suffix.lower() == ".mo" for item in release.iterdir() if item.is_file()) and not (release / "SHA256.txt").is_file():
+        for directory in sorted(item for item in releases_root.iterdir() if item.is_dir()):
+            if not RELEASE_DIR_RE.fullmatch(directory.name):
                 violations.append(
-                    Violation(_relative(release, artifacts_root), "release module has no SHA256.txt", "generate the release checksum manifest")
+                    Violation(
+                        _relative(directory, artifacts_root),
+                        "release directory name does not match v<major>.<seq> (e.g. v0.01, v2.01)",
+                        "use releases/v<major>.<seq>/ with at least 2 sequence digits",
+                    )
                 )
+                continue
+            for module in sorted(directory.rglob("*.mo")):
+                if module.is_file():
+                    _validate_metadata(directory, module, violations, artifacts_root)
+                    _validate_sha256_file(directory, module, violations, artifacts_root)
 
     if repo_root is not None:
         _validate_references(repo_root.resolve(), violations)

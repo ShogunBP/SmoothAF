@@ -21,8 +21,11 @@
 hgstamp
 hgdiff.tmp
 
-# Local release staging and build directories
-/artifacts/
+# Local release staging and build directories (track only VERSION and final authorized versions)
+/artifacts/*
+!/artifacts/VERSION
+!/artifacts/versions/
+!/artifacts/versions/**
 /build/
 /dist/
 /out/
