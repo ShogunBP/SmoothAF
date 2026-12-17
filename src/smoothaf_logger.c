@@ -112,14 +112,11 @@ static inline uint32_t buf_mask(const struct smoothaf_persist_log_buffer *buf) {
 }
 
 static inline uint32_t buf_producer_tail(const struct smoothaf_persist_log_buffer *buf) {
-    if (buf->consumer_pending) {
-        /* Formatting copies records into the batch. Slots before reserved_tail
-         * are therefore reusable while the stable batch is being flushed. */
-        SMOOTHAF_PERSIST_LOG_BARRIER();
-        return buf->reserved_tail;
-    }
+    /* Only confirmed slots can be reused. Never expose the speculative
+     * cursor while a backend can still fail and restore the original tail. */
+    uint32_t committed = buf->reserved_tail;
     SMOOTHAF_PERSIST_LOG_BARRIER();
-    return buf->tail;
+    return committed;
 }
 
 static inline bool buf_is_full(const struct smoothaf_persist_log_buffer *buf) {
@@ -199,6 +196,11 @@ bool smoothaf_persist_log_session_start(struct smoothaf_persist_log_buffer *buf,
         0, 0
     };
     if (buf && build_id) {
+        /* TSV has numeric fields only. Preserve a stable build fingerprint. */
+        uint32_t hash = 2166136261u;
+        for (const char *p = build_id; *p; ++p)
+            hash = (hash ^ (uint8_t)*p) * 16777619u;
+        payload[0] = (int32_t)hash;
         strncpy(buf->build_id, build_id, sizeof(buf->build_id) - 1);
         buf->build_id[sizeof(buf->build_id) - 1] = '\0';
     }
@@ -213,7 +215,8 @@ bool smoothaf_persist_log_session_end(struct smoothaf_persist_log_buffer *buf, u
         (int32_t)reason,
         (int32_t)duration_ms,
         (int32_t)episodes_completed,
-        0, 0, 0
+        (int32_t)smoothaf_persist_log_get_dropped(buf),
+        (int32_t)smoothaf_persist_log_get_contention(buf), 0
     };
     return smoothaf_persist_log_record(buf, ts, SMOOTHAF_PERSIST_LOG_SESSION_END, 0, payload);
 }
@@ -526,6 +529,9 @@ static const char *event_name(uint16_t type) {
         case SMOOTHAF_PERSIST_LOG_D1_CONTEXT:      return "D1_CONTEXT";
         case SMOOTHAF_PERSIST_LOG_D1_CONTEXT_AUX:  return "D1_CONTEXT_AUX";
         case SMOOTHAF_PERSIST_LOG_MOVIE_GATE_REJECT: return "MOVIE_GATE_REJECT";
+        case SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY: return "SAMPLE_RETRY";
+        case SMOOTHAF_PERSIST_LOG_TRACKING: return "TRACKING";
+        case SMOOTHAF_PERSIST_LOG_BLOCKED: return "BLOCKED";
         default:                            return "UNKNOWN";
     }
 }
@@ -643,6 +649,7 @@ uint32_t smoothaf_persist_log_consume_batch(struct smoothaf_persist_log_buffer *
     out->next_line = 0;
     out->count = 0;
     out->bytes_total = 0;
+    out->packed = false;
     out->truncated = false;
 
     /* Reserve the current tail while formatting. Producers may continue into
@@ -673,9 +680,6 @@ uint32_t smoothaf_persist_log_consume_batch(struct smoothaf_persist_log_buffer *
         buf->tail = cursor;
     }
 
-    /* Allow producers to use slots after the formatted snapshot. If the
-     * backend fails, flush_batch restores the source tail and reservation. */
-    if (consumed != 0) buf->reserved_tail = cursor;
     if (consumed == 0) {
         buf->consumer_pending = false;
     } else if (s_consumer_delay_ms) {
@@ -724,55 +728,37 @@ smoothaf_persist_log_write_result_e smoothaf_persist_log_flush_batch(
         return SMOOTHAF_PERSIST_LOG_WRITE_OK;
     }
 
-    /* The batch is already bounded to 4 KB and each line is NUL terminated.
-     * Write one line plus newline at a time so the consumer never allocates a
-     * second 4 KB stack buffer. If a later line fails, only that line and the
-     * remaining lines are restored for retry; already-written lines stay
-     * consumed. */
-    if (backend->max_batch_bytes == 0 ||
-        batch->bytes_total + batch->count > backend->max_batch_bytes) {
-        buf->consumer_pending = true;
+    /* Pack forward into the existing 4 KiB array. A record plus newline
+     * fits its original slot, so the destination never overtakes the source.
+     * A failed write must retry the identical bytes (including any prefix). */
+    char *data = (char *)&batch->lines;
+    uint32_t size = batch->bytes_total + batch->count;
+    if (size > backend->max_batch_bytes || size > sizeof(batch->lines) ||
+        batch->count > SMOOTHAF_LOG_BATCH_LINES) {
+        buf->tail = batch->source_tail;
         return SMOOTHAF_PERSIST_LOG_WRITE_PARTIAL;
     }
-
-    uint32_t current_tail = batch->source_tail;
-    if (batch->next_line > batch->count) {
-        batch->next_line = batch->count;
-    }
-    uint32_t start_line = batch->next_line;
-    current_tail = (current_tail + batch->next_line) & buf_mask(buf);
-
-    for (uint32_t i = batch->next_line; i < batch->count; i++) {
-        size_t line_len = strlen(batch->lines[i]);
-        if (line_len >= SMOOTHAF_LOG_LINE_MAX) {
-            buf->tail = current_tail;
-            buf->consumer_pending = true;
-            return SMOOTHAF_PERSIST_LOG_WRITE_PARTIAL;
+    if (!batch->packed) {
+        uint32_t offset = 0;
+        for (uint32_t i = 0; i < batch->count; ++i) {
+            const char *line = batch->lines[i];
+            while (*line) data[offset++] = *line++;
+            data[offset++] = '\n';
         }
-
-        char line_with_newline[SMOOTHAF_LOG_LINE_MAX + 1];
-        memcpy(line_with_newline, batch->lines[i], line_len);
-        line_with_newline[line_len] = '\n';
-        smoothaf_persist_log_write_result_e result = backend->write_fn(
-            line_with_newline, (uint32_t)line_len + 1, backend->ctx);
-        if (result != SMOOTHAF_PERSIST_LOG_WRITE_OK) {
-            buf->tail = current_tail;
-            buf->consumer_source_tail = batch->source_tail;
-            buf->reserved_tail = current_tail;
-            buf->consumer_pending = true;
-            return result;
-        }
-
-        current_tail = (current_tail + 1) & buf_mask(buf);
-        batch->next_line = i + 1;
-        buf->tail = current_tail;
+        batch->packed = true;
     }
-
+    smoothaf_persist_log_write_result_e result = backend->write_fn(data, size, backend->ctx);
+    if (result != SMOOTHAF_PERSIST_LOG_WRITE_OK) {
+        buf->tail = batch->source_tail;
+        return result;
+    }
+    batch->next_line = batch->count;
+    buf->tail = (batch->source_tail + batch->record_count) & buf_mask(buf);
+    buf->consumer_source_tail = buf->tail;
+    SMOOTHAF_PERSIST_LOG_BARRIER();
+    buf->reserved_tail = buf->tail;
     buf->consumer_pending = false;
-    buf->tail = current_tail;
-    buf->consumer_source_tail = current_tail;
-    buf->reserved_tail = current_tail;
-    logger_atomic_add(&buf->flushed_count, batch->count - start_line);
+    logger_atomic_add(&buf->flushed_count, batch->record_count);
     return SMOOTHAF_PERSIST_LOG_WRITE_OK;
 }
 

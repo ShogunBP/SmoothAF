@@ -19,7 +19,7 @@
  * FIO Backend Configuration
  * ============================================================ */
 
-#define SMOOTHAF_LOG_FIO_MAX_FILES      9        /* smoothaf000.log .. smoothaf008.log */
+#define SMOOTHAF_LOG_FIO_MAX_FILES      9        /* SMTH000.LOG .. SMTH008.LOG */
 #define SMOOTHAF_LOG_FIO_MAX_SIZE_KB    256      /* Per-file size limit (KB) */
 #define SMOOTHAF_LOG_FIO_DIR            "ML/LOGS" /* Log directory */
 #define SMOOTHAF_LOG_FIO_PATTERN        "SMTH%03d.LOG"  /* 8.3 filename pattern */
@@ -170,6 +170,7 @@ bool smoothaf_log_fio_is_card_present(void);
 #ifdef SMOOTHAF_HOST_TEST
 /* Limit each simulated FIO write to exercise short-write retry handling. */
 void smoothaf_log_fio_set_simulated_write_chunk(uint32_t max_bytes);
+uint32_t smoothaf_log_fio_sim_write_calls(void);
 #endif
 
 /* ============================================================

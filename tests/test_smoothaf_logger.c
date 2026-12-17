@@ -147,6 +147,8 @@ static void test_wrap_around(void) {
     while (!smoothaf_persist_log_is_empty(&buf)) {
         uint32_t c = smoothaf_persist_log_consume_batch(&buf, &batch);
         total_consumed += c;
+        ASSERT_EQ(smoothaf_persist_log_flush_batch(&buf, &batch, &smoothaf_persist_log_sim_backend),
+                  SMOOTHAF_PERSIST_LOG_WRITE_OK, "commit the reservation before reuse");
         ASSERT_TRUE(c <= SMOOTHAF_LOG_BATCH_LINES, "batch size respected");
     }
     ASSERT_EQ(total_consumed, SMOOTHAF_LOG_BUF_ENTRIES - 1, "consume all records");
@@ -513,6 +515,17 @@ static void test_consumer_delay_and_ring_pressure(void) {
               "delayed consumer drains a bounded full-ring batch");
     ASSERT_TRUE(strstr(batch.lines[0], "COMMAND") != NULL,
                 "full-ring batch remains formatted and ordered");
+    ASSERT_TRUE(smoothaf_persist_log_is_full(&buf), "reserved slots cannot be reused");
+    smoothaf_persist_log_set_write_fail_next(true);
+    ASSERT_EQ(smoothaf_persist_log_flush_batch(&buf, &batch, &smoothaf_persist_log_sim_backend),
+              SMOOTHAF_PERSIST_LOG_WRITE_ERR, "failed full-ring flush");
+    ASSERT_FALSE(smoothaf_persist_log_record(&buf, g_mock_time, SMOOTHAF_PERSIST_LOG_COMMAND,
+                                           1, NULL), "failure preserves the whole ring");
+    ASSERT_EQ(smoothaf_persist_log_flush_batch(&buf, &batch, &smoothaf_persist_log_sim_backend),
+              SMOOTHAF_PERSIST_LOG_WRITE_OK, "retry packed data");
+    ASSERT_EQ(smoothaf_persist_log_get_fill(&buf), SMOOTHAF_LOG_BUF_ENTRIES - 1 - SMOOTHAF_LOG_BATCH_LINES,
+              "free only committed slots");
+    ASSERT_EQ(smoothaf_persist_log_get_flushed(&buf), SMOOTHAF_LOG_BATCH_LINES, "count exactly once");
     PASS();
 }
 
@@ -1263,6 +1276,17 @@ static void test_struct_sizes(void) {
  * ============================================================ */
 
 int main(void) {
+    /* reset_logger only owns files created by this process. */
+    for (unsigned i = 0; i < 3; i++) {
+        char path[48];
+        snprintf(path, sizeof(path), "ML/LOGS/SMTH%03u.LOG", i);
+        FILE *existing = fopen(path, "rb");
+        if (existing) {
+            fclose(existing);
+            fprintf(stderr, "Refusing to reset existing %s. Run tests/run-host.sh.\n", path);
+            return 1;
+        }
+    }
     printf("=== SmoothAF Logger Phase 3A Tests ===\n");
     printf("Ring buffer: %d entries (%zu bytes)\n", SMOOTHAF_LOG_BUF_ENTRIES, (size_t)SMOOTHAF_PERSIST_LOG_RING_SIZE);
     printf("Batch buffer: %d lines x %d bytes = %d bytes\n",

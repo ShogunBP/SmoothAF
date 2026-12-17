@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Leitor de sessões AF em TSV. Forneça os arquivos na ordem de gravação."""
+import argparse
+from pathlib import Path
+from statistics import median
+
+RESULTS = ("NONE", "IMPROVED", "WORSE", "UNCERTAIN", "CONVERGED", "TIMEOUT",
+           "BLOCKED", "LENS_FAILED", "NO_IMPROVEMENT", "CANCELLED", "NO_MOVEMENT",
+           "SEARCH_LIMIT", "DRY_RUN", "BEST_RECOVERED", "BEST_NOT_RECOVERED")
+TRACK = ("OUTRO", "WAIT SCENE", "HOLD", "ACQ LIMIT", "SAFETY PAUSE")
+
+
+def label(values, code):
+    return values[code] if 0 <= code < len(values) else str(code)
+
+
+def analyze(paths):
+    warnings = []
+    session = False
+    starts = ends = sessions = 0
+    episode = None
+    commands = []
+    for path in paths:
+        with path.open("rb") as log:
+            for number, raw in enumerate(log, 1):
+                where = f"{path.name} linha {number}"
+                try:
+                    fields = raw.decode("ascii").strip().split("\t")
+                    if len(fields) != 9 or not raw.endswith(b"\n"):
+                        raise ValueError
+                    ts, event, eid = int(fields[0]), fields[1], int(fields[2])
+                    data = list(map(int, fields[3:]))
+                except ValueError:
+                    warnings.append(f"{where} inválida ou incompleta")
+                    continue
+                if event == "SESSION_START":
+                    if session:
+                        warnings.append(f"{where} nova sessão sem SESSION_END anterior")
+                    session, episode, starts, ends = True, None, 0, 0
+                    sessions += 1
+                    print(f"Sessão {sessions}  build {data[0] & 0xffffffff:08x}  "
+                          f"limite {data[2]}  AUTO {data[3]}  timeout {data[1]} ms")
+                elif event == "SESSION_END":
+                    if not session or episode is not None or starts != ends or ends != data[2]:
+                        warnings.append(f"{where} sessão ou episódios incompletos")
+                    print(f"Fim da sessão  {data[1]} ms  {ends} episódios  motivo {data[0]}")
+                    if data[3] or data[4]:
+                        warnings.append(f"Contadores acumulados de perdas {data[3]}, contenção {data[4]}")
+                    session, episode = False, None
+                elif event == "EPISODE_START":
+                    if not session or episode is not None:
+                        warnings.append(f"{where} início sem sessão ou episódio anterior aberto")
+                    starts += 1
+                    episode, baseline, commands = eid, data[1], []
+                elif event == "TRACKING":
+                    print(f"  {ts} ms  {label(TRACK, data[0])}  score {data[1]}  referência {data[2]}")
+                elif event in ("TIMEOUT", "LIMIT", "BLOCKED", "CANCELLED", "SAFETY_PAUSED",
+                               "ENVIRONMENTAL", "MOVIE_GATE_REJECT", "WRITE_ERROR"):
+                    print(f"  {ts} ms  EP {eid}  {event}  {data}")
+                    if event == "WRITE_ERROR":
+                        warnings.append(f"{where} falha de escrita")
+                elif event == "COMMAND":
+                    if episode != eid:
+                        warnings.append(f"{where} comando sem episódio (verifique Focus Test)")
+                        continue
+                    commands.append(dict(ts=ts, lens=data[3], step=data[1] * data[2],
+                                         sample=None, retry=0, failed=False))
+                elif event in ("MEASUREMENT", "SAMPLE_RETRY", "COMMAND_ORIGIN"):
+                    if episode != eid or not commands:
+                        continue
+                    cmd = commands[-1]
+                    if event == "COMMAND_ORIGIN":
+                        cmd["failed"] = data[4] == 0
+                    elif event == "SAMPLE_RETRY":
+                        cmd["retry"] += 1
+                        cmd["sample"] = None
+                    elif cmd["sample"] is None and data[4] and data[5]:
+                        cmd["sample"] = (ts - cmd["ts"]) & 0xffffffff
+                elif event == "EPISODE_END":
+                    if episode != eid:
+                        warnings.append(f"{where} final sem início correspondente")
+                        continue
+                    ends += 1
+                    episode = None
+                    if len(commands) != data[5]:
+                        warnings.append(f"EP {eid} com {len(commands)} comandos registrados e "
+                                        f"{data[5]} contabilizados, confira rejeições da lente")
+                    lens = [c["lens"] for c in commands]
+                    samples = [c["sample"] for c in commands if c["sample"] is not None]
+                    steps = " ".join(f"{c['step']:+d}" for c in commands)
+                    print(f"EP {eid}  {label(RESULTS, data[0])}  inicial {baseline}  "
+                          f"melhor {data[1]}  final {data[3]}  passos [{steps}]")
+                    if commands:
+                        wait = f"{median(samples):g} ms" if samples else "sem dados"
+                        print(f"  Medianas  lente {median(lens):g} ms  retorno até amostra {wait}  "
+                              f"releituras {sum(c['retry'] for c in commands)}  "
+                              f"sem amostra {len(commands)-len(samples)}  "
+                              f"rejeitados {sum(c['failed'] for c in commands)}")
+    if session:
+        warnings.append("Falta SESSION_END")
+    if not sessions:
+        warnings.append("Nenhuma sessão AF com SESSION_START")
+    for warning in warnings:
+        print(f"AVISO  {warning}")
+    return int(bool(warnings))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("logs", nargs="+", type=Path)
+    try:
+        raise SystemExit(analyze(parser.parse_args().logs))
+    except OSError as exc:
+        parser.error(str(exc))

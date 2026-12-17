@@ -10,7 +10,11 @@ for test in tests/test_smoothaf_*.c tests/benchmark_smoothaf.c; do
         set -- -pthread -DSMOOTHAF_HOST_TEST src/smoothaf_logger.c src/smoothaf_logger_fio.c
     fi
     gcc -std=c99 -O2 -Wall -Wextra -Isrc "$test" "$@" -o "$work/test"
-    "$work/test"
+    if [ "$test" = tests/test_smoothaf_logger.c ]; then
+        (cd "$work" && ./test)
+    else
+        "$work/test"
+    fi
 done
 python3 -B tests/test_smoothaf_menu_regression.py
 python3 -B tests/test_smoothaf_log_fixtures.py

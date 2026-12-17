@@ -103,7 +103,16 @@ typedef enum smoothaf_persist_log_event_type {
     /* Versioned Movie/REC rejection evidence.  This is additive: the fixed
      * record ABI and every event value above remain unchanged. */
     SMOOTHAF_PERSIST_LOG_MOVIE_GATE_REJECT = 23,  /* v1 Movie/REC gate rejection */
+    SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY     = 24,  /* score, elapsed since lens return */
+    SMOOTHAF_PERSIST_LOG_TRACKING         = 25,  /* status, score, reference, state, epoch, streak */
+    SMOOTHAF_PERSIST_LOG_BLOCKED          = 26,  /* AF block, camera block, state, commands */
+
 } smoothaf_persist_log_event_type_e;
+
+enum smoothaf_track_status {
+    SMOOTHAF_TRACK_OTHER = 0, SMOOTHAF_TRACK_QUIET = 1, SMOOTHAF_TRACK_HOLD = 2,
+    SMOOTHAF_TRACK_EXHAUSTED = 3, SMOOTHAF_TRACK_PAUSED = 4
+};
 
 /* MOVIE_GATE_REJECT payload contract (schema version 1).
  *
@@ -260,7 +269,7 @@ struct smoothaf_persist_log_buffer {
     struct smoothaf_persist_log_record ring[SMOOTHAF_LOG_BUF_ENTRIES];
     volatile uint32_t head;              /* Next write index (published producer) */
     volatile uint32_t tail;              /* Next committed read index */
-    volatile uint32_t reserved_tail;     /* First slot after consumer reservation */
+    volatile uint32_t reserved_tail;     /* First slot still owned by the consumer */
     volatile uint32_t consumer_source_tail; /* Tail before the pending batch */
     volatile bool consumer_pending;      /* A formatted batch owns the range */
     volatile uint32_t dropped_count;     /* Records lost due to full buffer */
@@ -314,6 +323,7 @@ struct smoothaf_persist_log_batch {
     uint32_t source_tail;                /* Ring tail used when formatting */
     uint32_t record_count;               /* Records reserved by this batch */
     uint32_t next_line;                  /* Next line to write after a retry */
+    bool packed;                         /* lines now contain one contiguous TSV block */
     bool truncated;                      /* True if buffer full during format */
 };
 
@@ -403,11 +413,12 @@ bool smoothaf_persist_log_movie_gate_reject(
                               uint32_t suppressed_occurrences);
 
 /* Consumer: extract available records as formatted lines (up to batch limit)
+ * Slots stay reserved until flush, abort or the next direct RAM consume.
  * Returns number of records consumed. Non-blocking. */
 uint32_t smoothaf_persist_log_consume_batch(struct smoothaf_persist_log_buffer *buf,
                                      struct smoothaf_persist_log_batch *out);
 
-/* Flush a formatted batch via backend (simulated write).
+/* Flush a formatted batch in place. Individual lines become a TSV block.
  * Returns write result. Non-blocking, bounded. On failure, the batch remains
  * retryable and the ring tail is restored to the batch source position. */
 smoothaf_persist_log_write_result_e smoothaf_persist_log_flush_batch(
@@ -485,15 +496,20 @@ void smoothaf_persist_log_set_write_fail_next(bool fail);
  * Payload Layout Documentation (per event_type)
  * ============================================================
  *
- * SESSION_START:      [0]=build_id stored in buffer, [1]=timeout_ms, [2]=max_cmds, [3]=auto_probe
- * SESSION_END:        [0]=reason, [1]=duration_ms, [2]=episodes_completed
+ * SESSION_START:      [0]=build FNV-1a (signed bits), [1]=timeout_ms, [2]=max_cmds, [3]=auto_probe
+ * SESSION_END:        [0]=reason, [1]=duration_ms, [2]=episodes_completed,
+ *                     [3]=cumulative drops, [4]=cumulative producer contention
  * EPISODE_START:      [0]=algorithm, [1]=baseline_score
  * EPISODE_END:        [0]=result, [1]=best_score, [2]=best_pos, [3]=final_score,
  *                     [4]=final_pos, [5]=commands_used
  * REFERENCE_SET:      [0]=ref_type, [1]=score, [2]=position
  * AUTO_PROBE:         [0]=phase, [1]=direction, [2]=score, [3]=delta, [4]=lighting_valid
  * COMMAND:            [0]=cmd_index, [1]=direction, [2]=step, [3]=lens_ms,
- *                     [4]=settle_ms, [5]=sample_wait_ms
+ *                     [4]=planned settle_ms, [5]=reserved (feedback arrives later)
+ * SAMPLE_RETRY:       [0]=score, [1]=ms from lens return to ignored sample
+ * TRACKING:           [0]=smoothaf_track_status, [1]=score, [2]=reference,
+ *                     [3]=monitor state, [4]=epoch, [5]=neutral limit streak
+ * BLOCKED:            [0]=AF block, [1]=last camera block, [2]=prior state, [3]=commands
  * MEASUREMENT:        [0]=score, [1]=mean, [2]=sad, [3]=laplacian, [4]=valid, [5]=confident
  * CONTROLLER:         [0]=state, [1]=action, [2]=confidence, [3]=best_score
  * TIMEOUT:            [0]=phase, [1]=budget_used_ms, [2]=cmds_executed

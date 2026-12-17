@@ -16,18 +16,26 @@ def function(name):
 
 
 # Keep state transitions in production C. Replace camera I/O, task creation
-# and telemetry sinks. This cannot exercise concurrent callbacks or DryOS.
+# and the menu UI. This cannot exercise concurrent callbacks or DryOS.
 production = "".join(map(function, [
     "smoothaf_vlog_direction_value", "smoothaf_vlog_direction_auto_selected",
     "smoothaf_vlog_direction_for_episode", "smoothaf_vlog_probe_step",
     "smoothaf_vlog_controller_next", "smoothaf_vlog_controller_on_score",
     "smoothaf_vlog_adapter_prepare_score", "smoothaf_vlog_controller_rollback_move",
     "smoothaf_vlog_controller_rollback_recovery", "smoothaf_episode_cancel_requested",
+    "smoothaf_episode_result_map", "smoothaf_episode_summary_publish",
+    "smoothaf_episode_begin", "smoothaf_persist_session_start", "smoothaf_persist_session_end",
+    "smoothaf_episode_cancel_observe_and_publish", "smoothaf_episode_stop", "smoothaf_episode_cancel",
+    "smoothaf_vlog_af_fail", "smoothaf_persist_logger_record_fio_errors",
+    "smoothaf_persist_logger_sync_config", "smoothaf_export_busy", "smoothaf_fio_tick",
     "smoothaf_vlog_algorithm_value", "smoothaf_vlog_algorithm_apply_at_episode_boundary",
     "smoothaf_vlog_algorithm_start_episode", "smoothaf_movie_start_automatic",
     "smoothaf_movie_stop_automatic", "smoothaf_movie_recording_transition",
-    "smoothaf_move_with_step", "smoothaf_monitor_task",
+    "smoothaf_move_with_step", "smoothaf_tracking_status", "smoothaf_monitor_task",
 ]))
+save_menu = "static MENU_SELECT_FUNC(smoothaf_save_log_select)"
+production += "static void save_log(void)" + source.split(save_menu, 1)[1].split("\n}", 1)[0] + "\n}\n"
+production = re.search(r"enum smoothaf_save_state \{.*?\};", source, re.S).group() + "\n" + production
 preset = "static MENU_SELECT_FUNC(smoothaf_tracking_preset_select)"
 production += "static void load_preset(void)" + source.split(preset, 1)[1].split("\n}", 1)[0] + "\n}\n"
 globals_c = "\n".join(line for line in source.splitlines()
@@ -43,6 +51,18 @@ stubs = r"""
 #include "smoothaf_episode.h"
 #include "smoothaf_logger.h"
 #include "smoothaf_diagnostics.h"
+#include "smoothaf_logger_fio.h"
+#include "smoothaf_build_id.h"
+static int available = 1;
+#define smoothaf_lock() available
+#define smoothaf_unlock() ((void)0)
+static int smoothaf_start_fio_task(void) { return 1; }
+static int smoothaf_logger_enabled = 1, smoothaf_logger_max_files = 9, smoothaf_logger_max_file_kb = 256;
+static int smoothaf_movie_reject_dedup[16];
+#include <string.h>
+static struct smoothaf_episode_log smoothaf_episode_log;
+static struct smoothaf_log_fio_backend smoothaf_persist_fio;
+static struct smoothaf_persist_log_batch smoothaf_persist_batch;
 #define lv 1
 #define is_movie_mode() 1
 static struct { int focus_pos; } lens_info;
@@ -54,31 +74,22 @@ static int recording;
 #define is_rack_focus_enabled() 0
 #define is_focus_stack_enabled() 0
 #define smoothaf_is_task_running() smoothaf_task_running
-#define smoothaf_persist_session_start() ((void)0)
 #define smoothaf_d1_start_monitor_owner() 1
 #define smoothaf_d1_gate_set_episode(...) ((void)0)
 #define smoothaf_d1_gate_end(...) ((void)0)
 #define RECORDING_CUSTOM 0
 #define RECORDING_RAW 0
-#define smoothaf_persist_logger_is_enabled(...) 0
 #define smoothaf_log_event_extended(...) ((void)0)
 #define smoothaf_movie_reject_publish(...) ((void)0)
 #define smoothaf_telemetry_update(...) ((void)0)
 #define smoothaf_episode_event(...) ((void)0)
-#define smoothaf_episode_summary_publish(...) ((void)0)
-#define smoothaf_episode_begin(...) ((void)0)
-#define smoothaf_persist_session_end(...) ((void)0)
 #define smoothaf_persist_no_episode_cancellations(...) ((void)0)
-#define smoothaf_persist_logger_sync_config() ((void)0)
 #define smoothaf_monitor_log_transitions() ((void)0)
 #define smoothaf_cancel_pending_measure() ((void)0)
 #define smoothaf_measure_task() abort()
 static int smoothaf_vlog_algorithm, smoothaf_vlog_algorithm_pending, smoothaf_monitor_interval;
 #define smoothaf_block_reason() 0
 #define smoothaf_measure_block_reason() 0
-#define smoothaf_episode_cancel() abort()
-#define smoothaf_episode_stop() abort()
-#define smoothaf_vlog_af_fail(...) abort()
 static struct smoothaf_persist_log_buffer smoothaf_persist_log;
 static struct smoothaf_monitor smoothaf_monitor;
 static struct smoothaf_vlog_af smoothaf_vlog_af;
@@ -197,7 +208,33 @@ int main(void)
         smoothaf_monitor_start(&smoothaf_monitor, 0, 0);
         smoothaf_vlog_af_arm_continuous(&smoothaf_vlog_af, 1, 0);
         smoothaf_vlog_af_set_auto_probe(&smoothaf_vlog_af, 1);
+        smoothaf_persist_logger_init(&smoothaf_persist_log);
+        smoothaf_persist_session_active = 0;
+        smoothaf_persist_logger_sync_config();
+        smoothaf_persist_session_start();
+        smoothaf_episode_begin(SMOOTHAF_EPISODE_EVENT_ARM);
         smoothaf_monitor_task();
+        unsigned begins = 0, ends = 0, commands = 0, retries = 0, quiet = 0, hold = 0;
+        assert(!smoothaf_persist_log_get_dropped(&smoothaf_persist_log));
+        for (unsigned i = 0; i < smoothaf_persist_log.head; ++i) {
+            struct smoothaf_persist_log_record *r = &smoothaf_persist_log.ring[i];
+            switch (r->event_type) {
+            case SMOOTHAF_PERSIST_LOG_EPISODE_START: ++begins; break;
+            case SMOOTHAF_PERSIST_LOG_EPISODE_END: ++ends; break;
+            case SMOOTHAF_PERSIST_LOG_COMMAND: ++commands; assert(begins > ends); break;
+            case SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY: ++retries; break;
+            case SMOOTHAF_PERSIST_LOG_TRACKING:
+                quiet += r->payload[0] == SMOOTHAF_TRACK_QUIET;
+                hold += r->payload[0] == SMOOTHAF_TRACK_HOLD;
+                break;
+            case SMOOTHAF_PERSIST_LOG_SESSION_END: assert(r->payload[2] == (int)ends); break;
+            }
+        }
+        assert(begins == ends && ends == smoothaf_vlog_af.episodes_completed && commands == moves);
+        if (fast && flat) assert(quiet == 1);
+        if (fast && !flat) assert(hold >= 2);
+        if (fast && lag) assert(retries);
+        assert(!smoothaf_persist_fio.file_open_attempts);
         printf("(SIMULATION) fast=%d mirror=%d lens=%d lag=%d scenario=%d moves=%u episodes=%u pos=%d first=%ums/%u relock=%ums\n",
                fast, mirrored, lens_ms, lag, flat, moves, smoothaf_vlog_af.episodes_completed,
                pos, first_lock, first_moves, relock);
@@ -229,6 +266,86 @@ int main(void)
             assert(smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_PROVISIONAL);
         }
     }
+    /* Export the final simulated session through the production menu action
+     * and consumer. No card accesses until both recording and AF are idle. */
+    smoothaf_task_exited = 1;
+    save_log();
+    assert(smoothaf_save_status == SMOOTHAF_SAVE_BUSY);
+    recording = 0;
+    smoothaf_task_running = 1;
+    save_log();
+    assert(smoothaf_save_status == SMOOTHAF_SAVE_BUSY);
+    smoothaf_task_running = 0;
+    smoothaf_log_fio_init(&smoothaf_persist_fio);
+    save_log();
+    assert(smoothaf_save_status == SMOOTHAF_SAVE_SAVING);
+    unsigned records = smoothaf_persist_log.head;
+    assert(records > 16);
+    for (int i = 0; i < 20; ++i) smoothaf_fio_tick();
+    assert(smoothaf_save_status == SMOOTHAF_SAVE_SAVED);
+    assert(smoothaf_persist_fio.close_count == 1 && !smoothaf_persist_fio.current_file);
+    assert(smoothaf_persist_log.flushed_count == records);
+    assert(smoothaf_log_fio_sim_write_calls() ==
+           (records + SMOOTHAF_LOG_BATCH_LINES - 1) / SMOOTHAF_LOG_BATCH_LINES);
+    save_log();
+    assert(smoothaf_save_status == SMOOTHAF_SAVE_EMPTY);
+    FILE *fp = fopen("ML/LOGS/SMTH000.LOG", "rb");
+    assert(fp);
+    char line[256];
+    unsigned lines = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        unsigned tabs = 0;
+        for (char *p = line; *p; ++p) tabs += *p == '\t';
+        assert(tabs == 8 && strchr(line, '\n'));
+        if (!lines) assert(strstr(line, "SESSION_START"));
+        ++lines;
+    }
+    assert(lines == records && strstr(line, "SESSION_END"));
+    fclose(fp);
+
+    smoothaf_persist_logger_init(&smoothaf_persist_log);
+    smoothaf_persist_logger_sync_config();
+    smoothaf_vlog_af_init(&smoothaf_vlog_af);
+    smoothaf_vlog_af_mode = SMOOTHAF_VLOG_AF_ACTIVE;
+    smoothaf_vlog_af_new_episode(&smoothaf_vlog_af, smoothaf_vlog_af_mode, 1, 100);
+    smoothaf_episode_begin(SMOOTHAF_EPISODE_EVENT_ARM);
+    assert(smoothaf_persist_log.ring[0].event_type == SMOOTHAF_PERSIST_LOG_EPISODE_START);
+    available = 0;
+    smoothaf_vlog_af.state = SMOOTHAF_VLOG_AF_SETTLING;
+    smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_TIMEOUT, SMOOTHAF_VLOG_AF_BLOCK_NONE);
+    assert(smoothaf_af_episode_summary_pending);
+    available = 1;
+    smoothaf_episode_summary_publish(SMOOTHAF_EPISODE_RESULT_TIMEOUT, clock_ms);
+    assert(smoothaf_persist_log.head == 3 && !smoothaf_af_episode_summary_pending);
+    assert(smoothaf_persist_log.ring[1].event_type == SMOOTHAF_PERSIST_LOG_TIMEOUT);
+    assert(smoothaf_persist_log.ring[1].payload[0] == 2);
+    assert(smoothaf_persist_log.ring[2].event_type == SMOOTHAF_PERSIST_LOG_EPISODE_END);
+    smoothaf_vlog_af_new_episode(&smoothaf_vlog_af, smoothaf_vlog_af_mode, 1, 100);
+    smoothaf_episode_begin(SMOOTHAF_EPISODE_EVENT_ARM);
+    smoothaf_vlog_af_fail(SMOOTHAF_VLOG_AF_RESULT_BLOCKED, SMOOTHAF_VLOG_AF_BLOCK_WAITING_RESULT);
+    assert(smoothaf_persist_log.ring[4].event_type == SMOOTHAF_PERSIST_LOG_BLOCKED);
+    assert(smoothaf_persist_log.ring[4].payload[0] == SMOOTHAF_VLOG_AF_BLOCK_WAITING_RESULT);
+
+    /* Absence, recovery, then full filename range. Never poll a faulty card. */
+    smoothaf_log_fio_set_card_present(false);
+    save_log();
+    for (int i = 0; i < 100; ++i) smoothaf_fio_tick();
+    assert(smoothaf_save_status == SMOOTHAF_SAVE_ERROR);
+    assert(smoothaf_persist_fio.write_errors == 1 && smoothaf_persist_log.consumer_pending);
+    smoothaf_log_fio_set_card_present(true);
+    for (int i = 0; i < 100; ++i) smoothaf_fio_tick();
+    assert(smoothaf_persist_fio.file_open_attempts == 1);
+    save_log();
+    for (int i = 0; i < 10; ++i) smoothaf_fio_tick();
+    assert(smoothaf_save_status == SMOOTHAF_SAVE_SAVED && smoothaf_persist_fio.close_count == 2);
+    assert(smoothaf_persist_log.flushed_count == smoothaf_persist_log.published_count);
+    smoothaf_logger_max_files = 1;
+    smoothaf_logger_fio_enabled = 1;
+    smoothaf_persist_session_start();
+    for (int i = 0; i < 100; ++i) smoothaf_fio_tick();
+    assert(!smoothaf_logger_fio_enabled && smoothaf_save_status == SMOOTHAF_SAVE_ERROR);
+    assert(smoothaf_persist_fio.last_error == -2 && smoothaf_persist_fio.max_files_reached == 1);
+    printf("RAM export PASS (%u events, one closed file, retry gated)\n", records);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
@@ -236,6 +353,15 @@ with tempfile.TemporaryDirectory() as tmp:
     code = "\n".join([defines, stubs.replace("/* production globals */", globals_c),
                        production, main])
     subprocess.run(["gcc", "-std=c99", "-Werror=implicit-function-declaration",
-                    "-I", str(root / "src"), "-x", "c", "-", "-o", str(binary)],
+                    "-DSMOOTHAF_HOST_TEST", "-I", str(root / "src"),
+                    str(root / "src/smoothaf_logger.c"), str(root / "src/smoothaf_logger_fio.c"), "-x", "c", "-", "-o", str(binary)],
                    input=code, text=True, check=True)
-    subprocess.run([binary], timeout=5, check=True)
+    subprocess.run([binary], cwd=tmp, timeout=5, check=True)
+    log = Path(tmp) / "ML/LOGS/SMTH000.LOG"
+    reader = ["python3", str(root / "tools/analisar_af.py"), str(log)]
+    report = subprocess.run(reader, text=True, capture_output=True, check=True).stdout
+    assert "WAIT SCENE" in report and "HOLD" in report and "AVISO" not in report
+    log.write_bytes(log.read_bytes()[:-5])
+    damaged = subprocess.run(reader, text=True, capture_output=True)
+    assert damaged.returncode == 1 and "Falta SESSION_END" in damaged.stdout
+    print("AF log reader PASS (complete and truncated)")

@@ -42,6 +42,11 @@ int is_dir(const char *path);
 /* Simulated file system for host tests */
 static int sim_card_present = 1;
 static uint32_t sim_write_chunk = 0;
+static uint32_t sim_write_calls;
+
+uint32_t smoothaf_log_fio_sim_write_calls(void) {
+    return sim_write_calls;
+}
 
 static void sim_make_log_dir(void) {
     (void)mkdir("ML", 0777);
@@ -59,6 +64,7 @@ FILE* FIO_CreateFile(const char* name) {
 }
 
 int FIO_WriteFile(FILE* stream, const void* ptr, size_t count) {
+    ++sim_write_calls;
     if (!stream) return -1;
     if (sim_write_chunk && count > sim_write_chunk) count = sim_write_chunk;
     return (int)fwrite(ptr, 1, count, stream);
@@ -270,6 +276,7 @@ FILE *smoothaf_log_fio_open_file(struct smoothaf_log_fio_backend *fio) {
     /* Check card presence */
     if (!smoothaf_log_fio_is_card_present()) {
         fio->last_error = -1;  /* No card */
+        fio->write_errors++;
         return NULL;
     }
 
@@ -278,6 +285,7 @@ FILE *smoothaf_log_fio_open_file(struct smoothaf_log_fio_backend *fio) {
     if (smoothaf_log_fio_get_next_filename(fio, filename, sizeof(filename)) < 0) {
         fio->last_error = -2;  /* Max files reached */
         fio->max_files_reached++;
+        fio->write_errors++;
         return NULL;
     }
 
@@ -322,8 +330,8 @@ smoothaf_persist_log_write_result_e smoothaf_log_fio_write_batch(struct smoothaf
     if (!fio || !fio->enabled) return SMOOTHAF_PERSIST_LOG_WRITE_OK;  /* No-op when disabled */
     if (!data || len == 0) return SMOOTHAF_PERSIST_LOG_WRITE_OK;
 
-    /* Check card presence */
-    if (!smoothaf_log_fio_is_card_present()) {
+    /* Opening a new file already checks the card. */
+    if (fio->current_file && !smoothaf_log_fio_is_card_present()) {
         fio->last_error = -1;
         fio->write_errors++;
         return SMOOTHAF_PERSIST_LOG_WRITE_ERR;
@@ -337,8 +345,8 @@ smoothaf_persist_log_write_result_e smoothaf_log_fio_write_batch(struct smoothaf
         }
     }
 
-    /* A retry resumes the same line in the same file. Never rotate an
-     * in-progress line based on the original line length. */
+    /* A retry resumes the same block in the same file. Never rotate an
+     * in-progress block based on the original length. */
     uint32_t offset;
     uint32_t signature = fio_retry_signature(data, len);
     bool same_retry = fio->retry_pending && fio->retry_signature == signature &&
@@ -362,7 +370,7 @@ smoothaf_persist_log_write_result_e smoothaf_log_fio_write_batch(struct smoothaf
         return SMOOTHAF_PERSIST_LOG_WRITE_FULL;
     }
 
-    /* Check file size limit before a new line. A retry is already committed to
+    /* Check file size limit before a new block. A retry is already committed to
      * this file and must complete there, even if the remaining suffix is small. */
     if (!same_retry && fio->current_file_size > fio->max_file_size_bytes - len) {
         smoothaf_log_fio_close_file(fio);

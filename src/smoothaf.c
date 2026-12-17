@@ -142,7 +142,13 @@ static CONFIG_INT("smoothaf.d1_cadence_ms", smoothaf_d1_cadence_ms, 100);
 
 /* Persistent Logger (Phase 3A) - disabled by default */
 static CONFIG_INT("smoothaf.logger_enabled", smoothaf_logger_enabled, 0);
-static CONFIG_INT("smoothaf.logger_fio_enabled", smoothaf_logger_fio_enabled, 0);
+/* A previous run must never authorize card writes on the next boot. */
+static int smoothaf_logger_fio_enabled;
+enum smoothaf_save_state {
+    SMOOTHAF_SAVE_IDLE, SMOOTHAF_SAVE_SAVING, SMOOTHAF_SAVE_SAVED, SMOOTHAF_SAVE_ERROR,
+    SMOOTHAF_SAVE_BUSY, SMOOTHAF_SAVE_EMPTY, SMOOTHAF_SAVE_TASK_FAILED
+};
+static volatile int smoothaf_save_status;
 static CONFIG_INT("smoothaf.logger_max_file_kb", smoothaf_logger_max_file_kb, 256);
 static CONFIG_INT("smoothaf.logger_max_files", smoothaf_logger_max_files, 9);
 
@@ -251,13 +257,14 @@ static struct smoothaf_episode_log smoothaf_episode_log;
 static struct smoothaf_persist_log_buffer smoothaf_persist_log;
 static struct smoothaf_log_fio_backend smoothaf_persist_fio;
 static struct smoothaf_persist_log_batch smoothaf_persist_batch;
-/* Note: smoothaf_logger_enabled, smoothaf_logger_fio_enabled, etc. are defined via CONFIG_INT above */
+
 
 static void smoothaf_persist_logger_record_fio_errors(void)
 {
     uint32_t errors = smoothaf_log_fio_get_write_errors(&smoothaf_persist_fio);
     uint32_t partials = smoothaf_log_fio_get_partial_writes(&smoothaf_persist_fio);
-    if (!smoothaf_persist_logger_is_enabled(&smoothaf_persist_log)) {
+    if (!smoothaf_persist_logger_is_enabled(&smoothaf_persist_log) ||
+        !smoothaf_log_fio_get_last_error(&smoothaf_persist_fio)) {
         smoothaf_fio_seen_errors = errors;
         smoothaf_fio_seen_partials = partials;
         return;
@@ -283,7 +290,8 @@ static void smoothaf_persist_logger_sync_config(void)
     if (smoothaf_persist_logger_is_enabled(&smoothaf_persist_log) != logger_enabled)
         smoothaf_persist_logger_set_enabled(&smoothaf_persist_log, logger_enabled);
 
-    smoothaf_log_fio_request_enabled(&smoothaf_persist_fio, fio_enabled);
+    if (smoothaf_save_status != SMOOTHAF_SAVE_SAVING)
+        smoothaf_log_fio_request_enabled(&smoothaf_persist_fio, fio_enabled);
     smoothaf_log_fio_request_limits(&smoothaf_persist_fio,
                                     smoothaf_logger_max_file_kb > 0
                                         ? (uint32_t)smoothaf_logger_max_file_kb * 1024
@@ -780,17 +788,9 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
 {
     struct smoothaf_episode_summary summary;
     if (!smoothaf_af_episode_id) return;
-    if (!smoothaf_lock())
-    {
-        smoothaf_af_episode_summary_pending = 1;
-        return;
-    }
-    if (smoothaf_af_episode_complete)
-    {
-        smoothaf_unlock();
-        return;
-    }
-    smoothaf_af_episode_complete = 1;
+    if (smoothaf_af_episode_complete) return;
+    /* The episode owner snapshots the terminal state. SD telemetry must not
+     * depend on acquiring the UI history semaphore before the next episode. */
     summary.episode_id = smoothaf_af_episode_id;
     summary.started_ms = smoothaf_vlog_af.started_ms;
     summary.ended_ms = ended_ms;
@@ -820,9 +820,8 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
     summary.post_move_valid = (int16_t)smoothaf_af_post_move_valid;
     summary.confidence = (int16_t)smoothaf_af_confidence;
     summary.complete = 1;
-    if (smoothaf_persist_session_episodes != UINT32_MAX)
+    if (smoothaf_persist_episode_started && smoothaf_persist_session_episodes != UINT32_MAX)
         smoothaf_persist_session_episodes++;
-    smoothaf_episode_log_summary(&smoothaf_episode_log, &summary);
     if (smoothaf_persist_episode_started &&
         smoothaf_persist_logger_is_enabled(&smoothaf_persist_log))
         smoothaf_persist_log_episode_end(&smoothaf_persist_log, ended_ms,
@@ -832,6 +831,18 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
                                          summary.final_score, summary.final_position,
                                          (uint8_t)summary.commands);
     smoothaf_persist_episode_started = 0;
+    if (!smoothaf_lock())
+    {
+        smoothaf_af_episode_summary_pending = 1;
+        return;
+    }
+    if (smoothaf_af_episode_complete)
+    {
+        smoothaf_unlock();
+        return;
+    }
+    smoothaf_af_episode_complete = 1;
+    smoothaf_episode_log_summary(&smoothaf_episode_log, &summary);
     smoothaf_episode_log_event(&smoothaf_episode_log, ended_ms, summary.episode_id,
                                SMOOTHAF_EPISODE_EVENT_COMPLETE, result,
                                summary.final_score, summary.best_score,
@@ -849,12 +860,16 @@ static void smoothaf_episode_summary_publish(smoothaf_episode_result_t result,
 static void smoothaf_episode_begin(smoothaf_episode_event_type_t type)
 {
     uint32_t now = (uint32_t)get_ms_clock();
-    if (++smoothaf_af_episode_id == 0) smoothaf_af_episode_id = 1;
+    /* Persistent episode zero is reserved for session-level events. */
+    smoothaf_af_episode_id++;
+    if (!(uint16_t)smoothaf_af_episode_id) smoothaf_af_episode_id++;
     smoothaf_d1_gate_set_episode(&smoothaf_d1_gate, 1);
     smoothaf_af_episode_complete = 0;
+    smoothaf_af_episode_summary_pending = 0;
     smoothaf_af_cancel_published = 0;
-    smoothaf_af_episode_executable =
-        type != SMOOTHAF_EPISODE_EVENT_ARM;
+    /* Manual ACTIVE and DRY RUN use ARM as their only begin event. */
+    smoothaf_af_episode_executable = type != SMOOTHAF_EPISODE_EVENT_ARM ||
+                                    !smoothaf_vlog_af.continuous_armed;
     smoothaf_af_episode_block_reason = 0;
     smoothaf_af_episode_cancel_reason = 0;
     smoothaf_af_episode_lens_return = 0;
@@ -869,18 +884,12 @@ static void smoothaf_episode_begin(smoothaf_episode_event_type_t type)
                            smoothaf_vlog_af.command_step,
                            smoothaf_vlog_af.current_position, now, now);
 
-    /* ARM prepares controller state but is not an executable episode.  Do not
-     * publish a persistent start here: the first real BLUR/ACQUIRE begin below
-     * owns the persistent identity and will have a matching EPISODE_END. */
-    if (type != SMOOTHAF_EPISODE_EVENT_ARM &&
-        smoothaf_persist_logger_is_enabled(&smoothaf_persist_log))
-    {
+    smoothaf_persist_episode_started = smoothaf_af_episode_executable &&
+        smoothaf_persist_logger_is_enabled(&smoothaf_persist_log) &&
         smoothaf_persist_log_episode_start(&smoothaf_persist_log, now,
                                    (uint16_t)smoothaf_af_episode_id,
                                    (uint8_t)smoothaf_vlog_af.algorithm,
                                    smoothaf_vlog_af.initial_score);
-        smoothaf_persist_episode_started = 1;
-    }
 }
 
 static void smoothaf_persist_session_start(void)
@@ -981,6 +990,7 @@ static void smoothaf_episode_stop(void)
     if (cancelled && (smoothaf_vlog_af.armed ||
                       smoothaf_vlog_af.continuous_armed))
         smoothaf_vlog_af.episode_result = SMOOTHAF_VLOG_AF_RESULT_CANCELLED;
+    smoothaf_af_episode_state_before_error = smoothaf_vlog_af.state;
     smoothaf_vlog_af_stop(&smoothaf_vlog_af);
     smoothaf_af_commands_episode = (int)smoothaf_vlog_af.commands;
     smoothaf_af_episode_reason = smoothaf_vlog_af.episode_result;
@@ -991,7 +1001,6 @@ static void smoothaf_episode_stop(void)
             smoothaf_last_block = SMOOTHAF_BLOCK_CANCELLED;
         smoothaf_af_episode_cancel_reason = smoothaf_last_block;
     }
-    smoothaf_af_episode_state_before_error = smoothaf_vlog_af.state;
     if (smoothaf_vlog_af.episode_result == SMOOTHAF_VLOG_AF_RESULT_CANCELLED)
         smoothaf_episode_cancel_observe_and_publish(
             ended_ms, publish_pending,
@@ -1598,6 +1607,7 @@ static int smoothaf_move_with_step(int direction, int step)
                                smoothaf_af_confidence, direction, step,
                                smoothaf_vlog_af.current_position,
                                (uint32_t)start, (uint32_t)start);
+    if (!smoothaf_test_session) smoothaf_af_post_move_valid = 0;
     smoothaf_vlog_af.last_feedback_ms = 0;
     smoothaf_vlog_af.last_lens_start_ms = (uint32_t)get_ms_clock();
     if (!smoothaf_test_session && smoothaf_vlog_af.armed)
@@ -1851,6 +1861,7 @@ static void smoothaf_vlog_af_fail(int result, int block)
         smoothaf_vlog_af_reserve_recovery(&smoothaf_vlog_af, 0);
     }
     int telemetry_result = smoothaf_episode_result_map(result);
+    int probing_auto = smoothaf_vlog_af.auto_probe_enabled && !smoothaf_vlog_af.auto_probe_done;
     int continuous = smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
                      smoothaf_vlog_af.continuous_armed;
     uint32_t now = (uint32_t)get_ms_clock();
@@ -1883,15 +1894,6 @@ static void smoothaf_vlog_af_fail(int result, int block)
         smoothaf_vlog_af.state = SMOOTHAF_VLOG_AF_ERROR;
     }
     smoothaf_af_commands_episode = (int)smoothaf_vlog_af.commands;
-    smoothaf_episode_summary_publish(
-        (smoothaf_episode_result_t)telemetry_result, now);
-    smoothaf_log_event_extended(SMOOTHAF_LOG_ERROR,
-                                SMOOTHAF_VLOG_AF_ERROR_LOG_BASE + result,
-                                smoothaf_vlog_af.state,
-                                (int)smoothaf_vlog_af.commands,
-                                (int)smoothaf_vlog_af_commands_available(&smoothaf_vlog_af),
-                                block);
-
     /* Persistent Logger: TIMEOUT/CANCELLED/LIMIT hooks (non-blocking producer) */
     if (result == SMOOTHAF_VLOG_AF_RESULT_CANCELLED)
     {
@@ -1904,15 +1906,18 @@ static void smoothaf_vlog_af_fail(int result, int block)
     }
     if (smoothaf_persist_logger_is_enabled(&smoothaf_persist_log))
     {
+        if (continuous && smoothaf_vlog_af.safety_paused)
+            smoothaf_persist_log_safety_paused(&smoothaf_persist_log, now,
+                (uint16_t)smoothaf_af_episode_id, SMOOTHAF_PERSIST_LOG_SAFETY_FAILURES, 0);
         if (result == SMOOTHAF_VLOG_AF_RESULT_TIMEOUT)
         {
             /* Determine phase at timeout */
             uint8_t phase = 0;
-            if (smoothaf_vlog_af.auto_probe_enabled && !smoothaf_vlog_af.auto_probe_done)
+            if (probing_auto)
                 phase = 1; /* AUTO probe phase */
-            else if (smoothaf_vlog_af.state == SMOOTHAF_VLOG_AF_SETTLING)
+            else if (smoothaf_af_episode_state_before_error == SMOOTHAF_VLOG_AF_SETTLING)
                 phase = 2; /* Settling phase */
-            else if (smoothaf_vlog_af.state == SMOOTHAF_VLOG_AF_PROBING)
+            else if (smoothaf_af_episode_state_before_error == SMOOTHAF_VLOG_AF_PROBING)
                 phase = 3; /* Algorithm phase */
             else
                 phase = 4; /* Other/cooldown */
@@ -1922,9 +1927,11 @@ static void smoothaf_vlog_af_fail(int result, int block)
                                  (uint8_t)smoothaf_vlog_af.commands);
         }
         else if (result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT ||
-                 result == SMOOTHAF_VLOG_AF_RESULT_BLOCKED)
+                 (result == SMOOTHAF_VLOG_AF_RESULT_BLOCKED &&
+                  (block == SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT ||
+                   block == SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT)))
         {
-            uint8_t limit_type = result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT
+            uint8_t limit_type = block != SMOOTHAF_VLOG_AF_BLOCK_SESSION_LIMIT
                                ? SMOOTHAF_PERSIST_LOG_LIMIT_EPISODE_CMDS
                                : SMOOTHAF_PERSIST_LOG_LIMIT_SESSION_CMDS;
             smoothaf_persist_log_limit(&smoothaf_persist_log, now,
@@ -1932,7 +1939,38 @@ static void smoothaf_vlog_af_fail(int result, int block)
                                limit_type,
                                (uint32_t)smoothaf_vlog_af.commands);
         }
+        else if (result == SMOOTHAF_VLOG_AF_RESULT_BLOCKED)
+        {
+            int32_t detail[6] = {block, smoothaf_last_block,
+                smoothaf_af_episode_state_before_error, (int32_t)smoothaf_vlog_af.commands, 0, 0};
+            smoothaf_persist_log_record(&smoothaf_persist_log, now,
+                SMOOTHAF_PERSIST_LOG_BLOCKED, (uint16_t)smoothaf_af_episode_id, detail);
+        }
     }
+    smoothaf_episode_summary_publish(
+        (smoothaf_episode_result_t)telemetry_result, now);
+    smoothaf_log_event_extended(SMOOTHAF_LOG_ERROR,
+                                SMOOTHAF_VLOG_AF_ERROR_LOG_BASE + result,
+                                smoothaf_vlog_af.state,
+                                (int)smoothaf_vlog_af.commands,
+                                (int)smoothaf_vlog_af_commands_available(&smoothaf_vlog_af),
+                                block);
+}
+
+/* Shared with the menu. Record edges only, never one event per idle frame. */
+static int smoothaf_tracking_status(void)
+{
+    if (!smoothaf_vlog_af.continuous_armed || smoothaf_vlog_af.armed ||
+        !smoothaf_monitor.enabled) return SMOOTHAF_TRACK_OTHER;
+    if (smoothaf_vlog_af.safety_paused) return SMOOTHAF_TRACK_PAUSED;
+    if (smoothaf_monitor.quiet_score) return SMOOTHAF_TRACK_QUIET;
+    if (smoothaf_vlog_af_acquisition_exhausted(&smoothaf_vlog_af,
+            smoothaf_monitor.reference_state, smoothaf_monitor.reference_epoch))
+        return SMOOTHAF_TRACK_EXHAUSTED;
+    if (smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_VALID &&
+        smoothaf_monitor.state == SMOOTHAF_MONITOR_STABLE)
+        return SMOOTHAF_TRACK_HOLD;
+    return SMOOTHAF_TRACK_OTHER;
 }
 
 static void smoothaf_monitor_task(void)
@@ -1957,6 +1995,7 @@ static void smoothaf_monitor_task(void)
     int post_move_lighting;
     int monitor_accept_done;
     int acquire_continuous;
+    int previous_tracking = SMOOTHAF_TRACK_OTHER;
     int origin_peak;
     struct smoothaf_monitor_sample sample;
     while (smoothaf_monitor.enabled && !smoothaf_cancel &&
@@ -2040,6 +2079,13 @@ static void smoothaf_monitor_task(void)
             !smoothaf_monitor_lighting_changed(&smoothaf_monitor, sample.mean) &&
             smoothaf_retry_flat_sample(&smoothaf_vlog_af, sample.score, completed))
         {
+            if (smoothaf_persist_logger_is_enabled(&smoothaf_persist_log))
+            {
+                int32_t detail[6] = {sample.score,
+                    (int32_t)(completed - smoothaf_vlog_af.last_lens_end_ms), 0, 0, 0, 0};
+                smoothaf_persist_log_record(&smoothaf_persist_log, completed,
+                    SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY, (uint16_t)smoothaf_af_episode_id, detail);
+            }
             smoothaf_monitor_record_duration(&smoothaf_monitor, sample.duration_ms);
             smoothaf_monitor.metrics.next_due_ms = smoothaf_vlog_af.settle_until_ms;
             continue;
@@ -2419,6 +2465,19 @@ static void smoothaf_monitor_task(void)
             smoothaf_af_initial_score = sample.score;
             smoothaf_af_post_move_valid = 0;
             smoothaf_af_last_result_valid = 0;
+        }
+        if (smoothaf_persist_logger_is_enabled(&smoothaf_persist_log))
+        {
+            int tracking = smoothaf_tracking_status();
+            if (tracking != previous_tracking)
+            {
+                int32_t detail[6] = {tracking, sample.score, smoothaf_monitor.reference,
+                    smoothaf_monitor.state, smoothaf_monitor.reference_epoch,
+                    smoothaf_vlog_af.neutral_limit_streak};
+                if (smoothaf_persist_log_record(&smoothaf_persist_log, completed,
+                        SMOOTHAF_PERSIST_LOG_TRACKING, (uint16_t)smoothaf_af_episode_id, detail))
+                    previous_tracking = tracking;
+            }
         }
         if (sample.valid && sample.confident &&
             smoothaf_vlog_af_should_probe_reference(
@@ -3191,20 +3250,53 @@ static void smoothaf_task_entry(void *arg)
     }
 }
 
+static int smoothaf_export_busy(void)
+{
+    return smoothaf_monitor_deinit || smoothaf_task_running || !smoothaf_task_exited ||
+           smoothaf_monitor_task_requested || smoothaf_monitor.enabled ||
+           RECORDING_H264 || RECORDING_CUSTOM || RECORDING_RAW;
+}
+
+/* Called only by the FIO worker. Save RAM Log drains after STOP and closes
+ * the file. A failed batch stays in RAM until an explicit user retry. */
+static void smoothaf_fio_tick(void)
+{
+    int saving = smoothaf_save_status == SMOOTHAF_SAVE_SAVING;
+    smoothaf_persist_logger_sync_config();
+    if (saving)
+    {
+        if (smoothaf_export_busy())
+        {
+            smoothaf_log_fio_set_enabled(&smoothaf_persist_fio, false);
+            smoothaf_save_status = SMOOTHAF_SAVE_BUSY;
+            return;
+        }
+        smoothaf_log_fio_request_enabled(&smoothaf_persist_fio, true);
+        smoothaf_log_fio_request_close(&smoothaf_persist_fio);
+    }
+    smoothaf_log_fio_service(&smoothaf_persist_fio, &smoothaf_persist_log,
+                             &smoothaf_persist_batch);
+    if (smoothaf_persist_fio.enabled && smoothaf_persist_fio.flush_pending &&
+        smoothaf_persist_log.consumer_pending)
+    {
+        smoothaf_logger_fio_enabled = 0;
+        smoothaf_log_fio_set_enabled(&smoothaf_persist_fio, false);
+        smoothaf_save_status = SMOOTHAF_SAVE_ERROR;
+    }
+    else if (saving && smoothaf_log_fio_is_quiescent(&smoothaf_persist_fio) &&
+             !smoothaf_persist_log.consumer_pending &&
+             smoothaf_persist_log_is_empty(&smoothaf_persist_log))
+        smoothaf_save_status = SMOOTHAF_SAVE_SAVED;
+    smoothaf_persist_logger_record_fio_errors();
+}
+
 static void smoothaf_fio_task(void *arg)
 {
     (void)arg;
     smoothaf_fio_task_running = 1;
     smoothaf_fio_task_exited = 0;
     while (!smoothaf_fio_shutdown_requested) {
-        smoothaf_persist_logger_sync_config();
-        if (smoothaf_log_fio_is_enabled(&smoothaf_persist_fio) ||
-            smoothaf_persist_fio.config_pending ||
-            smoothaf_persist_fio.close_pending)
-            smoothaf_log_fio_service(&smoothaf_persist_fio,
-                                     &smoothaf_persist_log,
-                                     &smoothaf_persist_batch);
-        smoothaf_persist_logger_record_fio_errors();
+        smoothaf_fio_tick();
         msleep(20);
     }
     /* Shutdown is deliberately non-draining: STOP/deinit must not wait for
@@ -3408,8 +3500,53 @@ static void smoothaf_cancel_pending_measure(void)
     smoothaf_status = SMOOTHAF_STATUS_CANCELLED;
 }
 
+static MENU_SELECT_FUNC(smoothaf_save_log_select)
+{
+    if (smoothaf_save_status == SMOOTHAF_SAVE_SAVING) return;
+    if (smoothaf_export_busy() || smoothaf_logger_fio_enabled ||
+        !smoothaf_log_fio_is_quiescent(&smoothaf_persist_fio))
+    {
+        smoothaf_save_status = SMOOTHAF_SAVE_BUSY;
+        return;
+    }
+    if (!smoothaf_persist_log.consumer_pending &&
+        smoothaf_persist_log_is_empty(&smoothaf_persist_log))
+    {
+        smoothaf_save_status = SMOOTHAF_SAVE_EMPTY;
+        return;
+    }
+    smoothaf_save_status = SMOOTHAF_SAVE_SAVING;
+    if (!smoothaf_fio_task_created && !smoothaf_start_fio_task())
+        smoothaf_save_status = SMOOTHAF_SAVE_TASK_FAILED;
+}
+
+static MENU_UPDATE_FUNC(smoothaf_save_log_update)
+{
+    switch (smoothaf_save_status)
+    {
+        case SMOOTHAF_SAVE_SAVING: MENU_SET_VALUE("SAVING"); break;
+        case SMOOTHAF_SAVE_SAVED:
+            if (!smoothaf_persist_log_is_empty(&smoothaf_persist_log) ||
+                smoothaf_persist_log.consumer_pending)
+            {
+                MENU_SET_VALUE("NEW DATA");
+                break;
+            }
+            MENU_SET_VALUE("%s %03d",
+                smoothaf_persist_log_get_dropped(&smoothaf_persist_log) ? "DROPS" : "CLOSED",
+                (int)smoothaf_persist_fio.file_index);
+            break;
+        case SMOOTHAF_SAVE_BUSY: MENU_SET_VALUE("BUSY"); break;
+        case SMOOTHAF_SAVE_ERROR: MENU_SET_VALUE("ERROR %d", smoothaf_persist_fio.last_error); break;
+        case SMOOTHAF_SAVE_EMPTY: MENU_SET_VALUE("EMPTY"); break;
+        case SMOOTHAF_SAVE_TASK_FAILED: MENU_SET_VALUE("TASK ERROR"); break;
+        default: MENU_SET_VALUE("SET"); break;
+    }
+}
+
 static MENU_SELECT_FUNC(smoothaf_persist_logger_config_select)
 {
+    if (smoothaf_save_status == SMOOTHAF_SAVE_SAVING) return;
     /* A custom .select replaces Legacy's automatic .priv toggle. */
     if (!smoothaf_logger_config_toggle(priv, delta, menu_numeric_toggle)) return;
     smoothaf_persist_logger_sync_config();
@@ -3761,16 +3898,12 @@ static const char *smoothaf_vlog_af_state_name_for(int state)
 
 static const char *smoothaf_vlog_af_state_name(void)
 {
-    if (smoothaf_vlog_af.continuous_armed && !smoothaf_vlog_af.armed &&
-        !smoothaf_vlog_af.safety_paused && smoothaf_monitor.enabled)
+    switch (smoothaf_tracking_status())
     {
-        if (smoothaf_monitor.quiet_score) return "WAIT SCENE";
-        if (smoothaf_vlog_af_acquisition_exhausted(&smoothaf_vlog_af,
-                smoothaf_monitor.reference_state, smoothaf_monitor.reference_epoch))
-            return "ACQ LIMIT";
-        if (smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_VALID &&
-            smoothaf_monitor.state == SMOOTHAF_MONITOR_STABLE)
-            return "HOLD";
+        case SMOOTHAF_TRACK_QUIET: return "WAIT SCENE";
+        case SMOOTHAF_TRACK_EXHAUSTED: return "ACQ LIMIT";
+        case SMOOTHAF_TRACK_HOLD: return "HOLD";
+        case SMOOTHAF_TRACK_PAUSED: return "SAFETY PAUSE";
     }
     return smoothaf_vlog_af_state_name_for(smoothaf_vlog_af.state);
 }
@@ -4195,7 +4328,11 @@ static MENU_UPDATE_FUNC(smoothaf_diag_dropped_update)
 { MENU_SET_VALUE("%d", (int)smoothaf_log.dropped); }
 
 static MENU_UPDATE_FUNC(smoothaf_logger_fill_update)
-{ MENU_SET_VALUE("%d / %d", (int)smoothaf_persist_log_get_fill(&smoothaf_persist_log), SMOOTHAF_LOG_BUF_ENTRIES - 1); }
+{
+    uint32_t committed = smoothaf_persist_log.reserved_tail;
+    uint32_t pending = (smoothaf_persist_log.head - committed) & (SMOOTHAF_LOG_BUF_ENTRIES - 1);
+    MENU_SET_VALUE("%d / %d", (int)pending, SMOOTHAF_LOG_BUF_ENTRIES - 1);
+}
 
 static MENU_UPDATE_FUNC(smoothaf_logger_dropped_update)
 { MENU_SET_VALUE("%d", (int)smoothaf_persist_log_get_dropped(&smoothaf_persist_log)); }
@@ -4873,7 +5010,10 @@ static struct menu_entry smoothaf_menu[] =
           .help = "Enable RAM logging of AF episodes (session/episode/command/measurement/timeout)." },
         { .name = "Logger FIO Enable", .priv = &smoothaf_logger_fio_enabled, .min = 0, .max = 1,
           .select = smoothaf_persist_logger_config_select,
-          .help = "Enable file I/O backend for persistent SD logging (requires Persistent Logger ON)." },
+          .help = "Live SD writes for this boot. Leave OFF to capture in RAM only." },
+        { .name = "Save RAM Log", .select = smoothaf_save_log_select,
+          .update = smoothaf_save_log_update,
+          .help = "After STOP, REC off and FIO off. SET writes pending records and closes the log." },
         { .name = "Logger Max File KB", .priv = &smoothaf_logger_max_file_kb, .min = 64, .max = 1024,
           .unit = UNIT_DEC, .help = "Maximum KB per log file before rotation." },
         { .name = "Logger Max Files", .priv = &smoothaf_logger_max_files, .min = 1, .max = 9,
@@ -4881,13 +5021,13 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "Logger Fill Level", .update = smoothaf_logger_fill_update,
           .help = "Current RAM ring buffer fill (0..255)." },
         { .name = "Logger Dropped", .update = smoothaf_logger_dropped_update,
-          .help = "Records lost due to full buffer." },
+          .help = "Records lost to full RAM or concurrent producers since startup." },
         { .name = "Logger FIO Errors", .update = smoothaf_logger_fio_errors_update,
           .help = "FIO write errors (card unavailable, partial write, file full)." },
         { .name = "Logger FIO Partials", .update = smoothaf_logger_fio_partials_update,
-          .help = "Partial FIO writes (buffer full during write)." },
+          .help = "Short writes, including those completed by retry." },
         { .name = "Logger FIO Files", .update = smoothaf_logger_fio_files_update,
-          .help = "Times file rotation triggered (size limit reached)." },
+          .help = "Files created since the backend was enabled." },
         { .name = "Log Page", .update = smoothaf_diag_page_update,
           .help = "EP/event page in the fixed RAM snapshot." },
         { .name = "Log Entry", .update = smoothaf_diag_entry_update,
@@ -5231,14 +5371,8 @@ static unsigned int smoothaf_init(void)
     smoothaf_persist_logger_init(&smoothaf_persist_log);
     smoothaf_persist_logger_set_enabled(&smoothaf_persist_log, smoothaf_logger_enabled ? true : false);
     smoothaf_log_fio_init(&smoothaf_persist_fio);
-    smoothaf_log_fio_request_enabled(&smoothaf_persist_fio,
-                                     (smoothaf_logger_fio_enabled && smoothaf_logger_enabled) ? true : false);
-    if (smoothaf_logger_fio_enabled && smoothaf_logger_enabled &&
-        !smoothaf_start_fio_task()) {
-        smoothaf_logger_fio_enabled = 0;
-        smoothaf_last_error = 1;
-        smoothaf_last_block = SMOOTHAF_BLOCK_TASK_CREATE;
-    }
+    smoothaf_logger_fio_enabled = 0;
+    smoothaf_save_status = SMOOTHAF_SAVE_IDLE;
     if (smoothaf_logger_max_file_kb > 0) {
         smoothaf_persist_fio.max_file_size_bytes = (uint32_t)smoothaf_logger_max_file_kb * 1024;
     }
@@ -5374,7 +5508,6 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(smoothaf_d1_cadence_ms)
     MODULE_CONFIG(smoothaf_movie_active_experimental)
     MODULE_CONFIG(smoothaf_logger_enabled)
-    MODULE_CONFIG(smoothaf_logger_fio_enabled)
     MODULE_CONFIG(smoothaf_logger_max_file_kb)
     MODULE_CONFIG(smoothaf_logger_max_files)
 MODULE_CONFIGS_END()
