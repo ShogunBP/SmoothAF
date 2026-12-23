@@ -32,13 +32,16 @@ production = "".join(map(function, [
     "smoothaf_vlog_algorithm_value", "smoothaf_vlog_algorithm_apply_at_episode_boundary",
     "smoothaf_vlog_algorithm_start_episode", "smoothaf_movie_start_automatic",
     "smoothaf_movie_stop_automatic", "smoothaf_movie_recording_transition",
-    "smoothaf_move_with_step", "smoothaf_tracking_status", "smoothaf_monitor_task",
+    "smoothaf_move_with_step", "smoothaf_tracking_status", "smoothaf_tracking_preset_apply",
+    "smoothaf_apply_pending_configuration", "smoothaf_monitor_task",
 ]))
 save_menu = "static MENU_SELECT_FUNC(smoothaf_save_log_select)"
 production += "static void save_log(void)" + source.split(save_menu, 1)[1].split("\n}", 1)[0] + "\n}\n"
 production = re.search(r"enum smoothaf_save_state \{.*?\};", source, re.S).group() + "\n" + production
 preset = "static MENU_SELECT_FUNC(smoothaf_tracking_preset_select)"
 production += "static void load_preset(void)" + source.split(preset, 1)[1].split("\n}", 1)[0] + "\n}\n"
+start_menu = "static MENU_SELECT_FUNC(smoothaf_start_af_select)"
+production += "static void start_af(void *priv, int delta)" + source.split(start_menu, 1)[1].split("\n}", 1)[0] + "\n}\n"
 globals_c = "\n".join(line for line in source.splitlines()
                       if re.match(r"^static (?:volatile )?(?:int|uint32_t) smoothaf_\w+", line)
                       and line.split()[3 if 'volatile' in line else 2].rstrip(';') in production
@@ -111,7 +114,7 @@ static struct smoothaf_vlog_af smoothaf_vlog_af;
 static struct smoothaf_movie_recording_state smoothaf_movie_recording;
 static int smoothaf_movie_attempt_origin, smoothaf_vlog_direction;
 static int smoothaf_vlog_step = 3, smoothaf_vlog_episode_limit = 12;
-static int smoothaf_far_focus_recovery, smoothaf_vlog_metric, smoothaf_movie_active_experimental = 1;
+static int smoothaf_far_focus_recovery, smoothaf_vlog_metric, smoothaf_movie_active_experimental = 0;
 /* production globals */
 static unsigned clock_ms, starts, moves, first_lock, first_moves, last_drive, moved_at, relock;
 static int fast, lag, previous_pos, lens_ms;
@@ -135,6 +138,19 @@ static int smoothaf_start_task(int task, int enable)
     starts++;
     smoothaf_task_running = 1;
     return 1;
+}
+static void smoothaf_enable_select(void *priv,int delta)
+{
+    assert(priv == &smoothaf_enabled && delta == 1);
+    smoothaf_enabled = 1;
+    smoothaf_authorization_prepare_explicit_episode(&smoothaf_authorization);
+}
+static void smoothaf_monitor_toggle_select(void *priv,int delta)
+{
+    (void)priv; (void)delta;
+    assert(!smoothaf_monitor.enabled);
+    smoothaf_monitor.enabled = smoothaf_monitor_task_requested = 1;
+    smoothaf_start_task(SMOOTHAF_TASK_MONITOR,0);
 }
 static int lens_focus(int dir, int step, int wait, int extra)
 {
@@ -184,6 +200,50 @@ int main(void)
     assert(smoothaf_monitor_interval == SMOOTHAF_MONITOR_INTERVAL_100);
     assert(smoothaf_vlog_episode_limit == 6 && smoothaf_vlog_step == 3);
     assert(smoothaf_vlog_direction == SMOOTHAF_VLOG_DIRECTION_AUTO);
+    /* Applying a preset with Enable ON is legal and does not arm a lens. */
+    smoothaf_enabled = 1;
+    smoothaf_vlog_step = 2;
+    load_preset();
+    assert(smoothaf_enabled && smoothaf_vlog_step == 3 && !starts);
+    /* An active monitor owns the changes, including a pending lens result. */
+    smoothaf_monitor.enabled = smoothaf_monitor_task_requested = smoothaf_task_running = 1;
+    smoothaf_vlog_step = 2;
+    smoothaf_vlog_af.awaiting_result = 1;
+    smoothaf_vlog_af.settle_until_ms = 50;
+    load_preset();
+    assert(smoothaf_tracking_preset_pending && smoothaf_vlog_step == 2);
+    assert(smoothaf_apply_pending_configuration() && smoothaf_tracking_preset_pending);
+    smoothaf_vlog_af.awaiting_result = 0;
+    assert(!smoothaf_apply_pending_configuration());
+    assert(!smoothaf_tracking_preset_pending && smoothaf_vlog_step == 3);
+    assert(smoothaf_monitor.enabled && smoothaf_enabled && !starts && !moves);
+    smoothaf_monitor.enabled = smoothaf_monitor_task_requested = smoothaf_task_running = 0;
+    smoothaf_start_af_pending = 0;
+    /* Explicit Start AF boots both switches from OFF, without moving yet. */
+    smoothaf_enabled = 0;
+    smoothaf_task_exited = 1;
+    start_af(0,0);
+    assert(smoothaf_enabled && smoothaf_monitor.enabled && smoothaf_monitor_task_requested);
+    assert(smoothaf_start_af_pending && starts == 1 && !moves);
+    /* Preset in a running continuous HOLD resumes only existing consent. */
+    smoothaf_start_af_pending = 0;
+    smoothaf_vlog_af_arm_continuous(&smoothaf_vlog_af,1,100);
+    load_preset();
+    assert(!smoothaf_apply_pending_configuration());
+    assert(smoothaf_start_af_pending && smoothaf_monitor.enabled && smoothaf_enabled);
+    /* A preset may configure ACTIVE from DRY RUN but cannot resume movement
+       merely because Enable was already set in the diagnostic session. */
+    smoothaf_start_af_pending = 0;
+    smoothaf_vlog_af_mode = SMOOTHAF_VLOG_AF_DRY_RUN;
+    smoothaf_vlog_af_new_episode(&smoothaf_vlog_af, smoothaf_vlog_af_mode, 1, 100);
+    load_preset();
+    assert(!smoothaf_apply_pending_configuration());
+    assert(smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS);
+    assert(!smoothaf_start_af_pending && !moves);
+    smoothaf_vlog_af_init(&smoothaf_vlog_af);
+    smoothaf_monitor.enabled = smoothaf_monitor_task_requested = smoothaf_task_running = 0;
+    smoothaf_start_af_pending = 0;
+    starts = 0;
     recording = smoothaf_enabled = 1;
     smoothaf_movie_recording_transition(SMOOTHAF_MOVIE_RECORDING_H264, 0);
     assert(!starts && !smoothaf_movie_automatic_session);

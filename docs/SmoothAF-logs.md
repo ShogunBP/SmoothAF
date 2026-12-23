@@ -10,10 +10,10 @@ Se o cartão ou a câmera estiver dando erro de leitura, escrita ou contato, pri
 
 ## Um teste curto com a versão desta revisão
 
-1. Com o monitor parado, REC desligado e Enable OFF, selecione AF Operation → Tracking Preset. Em Logger / FIO, ative Persistent Logger e mantenha Logger FIO Enable OFF. Debug Logging é outro histórico em RAM. Não precisa ligá-lo.
+1. Selecione AF Operation → Tracking Preset. Em Logger / FIO, ative Persistent Logger e mantenha Logger FIO Enable OFF. Debug Logging é outro histórico em RAM. Não precisa ligá-lo.
 2. Use LiveView **fotográfico**, lente em AF, luz estável e um alvo com texto ou bordas na região central. Movie sem REC bloqueia o motor nesta versão. Para o primeiro teste preserve o enquadramento e evite o half shutter.
-3. Ative Enable, Monitoring e Start AF uma vez. Comece com desfoque moderado. Ao chegar em HOLD, aguarde uns 3 segundos e mude a distância do alvo uma vez. Observe se o foco volta e para. Se não sair de WAIT SCENE ou ACQ LIMIT, anote o estado e encerre. Evite enfileirar várias sessões.
-4. Desligue Monitoring, aguarde a tarefa parar e desligue Enable. Mantenha Persistent Logger ON. Confira Logger Fill Level e Logger Dropped. Há **255 eventos úteis** na RAM, vários por movimento. Pare antes de atingir o limite. O módulo descarta novos registros quando enche. Desligar a câmera apaga a RAM.
+3. Pressione Start AF uma vez. No modo ativo ele liga Enable e Monitoring automaticamente. Comece com desfoque moderado. Ao chegar em HOLD, aguarde uns 3 segundos e mude a distância do alvo uma vez. Observe se o foco volta e para. Se não sair de WAIT SCENE ou ACQ LIMIT, anote o estado e encerre. Evite enfileirar várias sessões.
+4. Pressione Stop e aguarde a tarefa parar. Mantenha Persistent Logger ON. Confira Logger Fill Level e Logger Dropped. Há **255 eventos úteis** na RAM, vários por movimento. Pare antes de atingir o limite. O módulo descarta novos registros quando enche. Desligar a câmera apaga a RAM.
 5. Se o armazenamento estiver confiável, com REC e Logger FIO Enable desligados, pressione Logger / FIO → Save RAM Log **uma vez**. Aguarde o fim de SAVING. CLOSED 003 indica que o módulo chamou o fechamento de ML/LOGS/SMTH003.LOG. O índice varia. Confira o arquivo no computador. Fechar o arquivo não comprova a integridade física dos dados.
 6. Guarde o arquivo original, mesmo incompleto. Anote lente, distância focal, luz, modo, HDMI e o instante aproximado em que moveu o alvo. Se houver erro, anote o código, fotografe a tela e evite insistir no SD. Não retire o cartão com a câmera ligada.
 

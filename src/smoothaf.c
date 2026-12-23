@@ -474,6 +474,7 @@ static volatile int smoothaf_movie_start_pending;
 /* Start AF is an edge-triggered request.  A request received while the
  * monitor owns an episode is retained until its terminal boundary. */
 static volatile int smoothaf_start_af_pending;
+static volatile int smoothaf_tracking_preset_pending;
 
 static volatile uint8_t smoothaf_movie_attempt_origin =
     SMOOTHAF_MOVIE_REJECT_SOURCE_REC_EDGE;
@@ -792,6 +793,8 @@ static void smoothaf_enable_select(void *priv, int delta);
 static const char *smoothaf_movement_state_name(void);
 static void smoothaf_vlog_af_start_episode_now(void);
 static void smoothaf_start_af_consume_pending(void);
+static void smoothaf_tracking_preset_apply(void);
+static int smoothaf_apply_pending_configuration(void);
 static void smoothaf_vlog_algorithm_apply_at_episode_boundary(void);
 static const char *smoothaf_vlog_af_mode_name(void);
 static int smoothaf_vlog_direction_auto_selected(void);
@@ -1513,7 +1516,9 @@ static void smoothaf_episode_stop(void)
         smoothaf_episode_cancel_observe_and_publish(
             ended_ms, publish_pending,
             smoothaf_task_stop_requested ? SMOOTHAF_PERSIST_LOG_CANCEL_STOP :
-            (smoothaf_last_block == SMOOTHAF_BLOCK_DISABLED
+            (smoothaf_last_block == SMOOTHAF_BLOCK_DISABLED ||
+             smoothaf_tracking_preset_pending || smoothaf_vlog_algorithm_pending_flag ||
+             smoothaf_adaptive_stages_pending_flag
              ? SMOOTHAF_PERSIST_LOG_CANCEL_CONFIG
              : SMOOTHAF_PERSIST_LOG_CANCEL_PANIC));
     smoothaf_episode_summary_publish(
@@ -1769,9 +1774,6 @@ static void smoothaf_controller_selection_refresh(void)
 static void smoothaf_controller_select_state(int state)
 {
     int algorithm;
-    int hold_open = smoothaf_vlog_af_classic_hold_active(&smoothaf_vlog_af) &&
-        smoothaf_vlog_af.classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED;
-    int hold_switch_requested = 0;
     if (state < SMOOTHAF_CONTROLLER_ADAPTIVE ||
         state > SMOOTHAF_CONTROLLER_NORMAL_AF)
         state = SMOOTHAF_CONTROLLER_ADAPTIVE;
@@ -1786,10 +1788,7 @@ static void smoothaf_controller_select_state(int state)
     else if (state == SMOOTHAF_CONTROLLER_CLASSIC_VLOG)
         smoothaf_adaptive_stages = 0;
     smoothaf_vlog_algorithm_apply_at_episode_boundary();
-    hold_switch_requested = hold_open && smoothaf_vlog_algorithm_pending_flag;
     smoothaf_controller_selection_refresh();
-    if (hold_switch_requested)
-        smoothaf_request_episode_stop();
 }
 
 static int smoothaf_vlog_adaptive_budget(void)
@@ -3008,6 +3007,73 @@ static int smoothaf_tracking_status(void)
     return SMOOTHAF_TRACK_OTHER;
 }
 
+/* Preset changes are applied by the episode owner, never during a lens call.
+ * The Movie experiment is a separate explicit permission and is preserved. */
+static void smoothaf_tracking_preset_apply(void)
+{
+    smoothaf_tracking_preset_pending = 0;
+    smoothaf_operation_mode = SMOOTHAF_OPERATION_AUTO;
+    smoothaf_adaptive_stages = 0;
+    smoothaf_post_move_settle = SMOOTHAF_POST_MOVE_SETTLE_50;
+    smoothaf_vlog_algorithm = SMOOTHAF_ALGORITHM_ADAPTIVE_HC;
+    smoothaf_vlog_direction = SMOOTHAF_VLOG_DIRECTION_AUTO;
+    smoothaf_vlog_step = 3;
+    smoothaf_vlog_metric = SMOOTHAF_METRIC_SAD;
+    smoothaf_monitor_interval = SMOOTHAF_MONITOR_INTERVAL_100;
+    smoothaf_monitor.interval_index = smoothaf_monitor_interval;
+    smoothaf_vlog_episode_limit = SMOOTHAF_TRACKING_COMMANDS;
+    smoothaf_far_focus_recovery = 0;
+    smoothaf_vlog_af_mode = SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS;
+    smoothaf_vlog_algorithm_apply_at_episode_boundary();
+    smoothaf_controller_selection_refresh();
+    smoothaf_last_block = SMOOTHAF_BLOCK_NONE;
+}
+
+/* Return nonzero while the old movement is settling or its summary remains
+ * unpublished. An existing user-approved AF session resumes on a fresh
+ * measurement; a passive monitor remains passive. */
+static int smoothaf_apply_pending_configuration(void)
+{
+    int preset = smoothaf_tracking_preset_pending;
+    int controller = smoothaf_vlog_algorithm_pending_flag ||
+                     smoothaf_adaptive_stages_pending_flag;
+    if (!preset && !controller) return 0;
+    if (smoothaf_vlog_af.awaiting_result &&
+        !smoothaf_vlog_af_result_due(&smoothaf_vlog_af, (uint32_t)get_ms_clock()))
+        return 1;
+    if (smoothaf_af_episode_summary_pending)
+    {
+        smoothaf_episode_summary_publish(
+            (smoothaf_episode_result_t)smoothaf_episode_result_map(
+                smoothaf_vlog_af.episode_result), (uint32_t)get_ms_clock());
+        if (smoothaf_af_episode_summary_pending) return 1;
+    }
+    if (smoothaf_vlog_af.armed || smoothaf_vlog_af.awaiting_result ||
+        smoothaf_vlog_af.continuous_armed || smoothaf_vlog_af.automatic_rearm_armed)
+    {
+        int resume = (smoothaf_enabled ||
+                      (!preset && smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_DRY_RUN)) &&
+                     (!preset || smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE ||
+                      smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) &&
+                     !smoothaf_authorization_expired(&smoothaf_authorization) &&
+                     !smoothaf_episode_cancel_requested();
+        if (smoothaf_af_episode_id && !smoothaf_af_episode_complete)
+            smoothaf_episode_cancel();
+        else
+            smoothaf_vlog_af_stop(&smoothaf_vlog_af);
+        if (resume && (smoothaf_enabled || smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_DRY_RUN) &&
+            !smoothaf_cancel && !smoothaf_task_stop_requested)
+            smoothaf_start_af_pending = 1;
+        if (smoothaf_af_episode_summary_pending) return 1;
+    }
+    if (preset) smoothaf_tracking_preset_apply();
+    else smoothaf_vlog_algorithm_apply_at_episode_boundary();
+    smoothaf_monitor_invalidate_reference(&smoothaf_monitor);
+    smoothaf_monitor.quiet_score = 0;
+    smoothaf_monitor.exhausted_score = 0;
+    return 0;
+}
+
 static void smoothaf_monitor_task(void)
 {
 #if SMOOTHAF_OBSERVABILITY_ENABLED
@@ -3049,6 +3115,11 @@ static void smoothaf_monitor_task(void)
          * continue stationary observations, but an active episode must not
          * issue another physical command because its lens-call gate checks
          * Enable and the episode cancellation seam handles the boundary. */
+        if (smoothaf_apply_pending_configuration())
+        {
+            msleep(20);
+            continue;
+        }
         /* Menu changes are observed at the monitor boundary.  An already-open
          * post-move deadline is immutable; the new settle applies to the next
          * movement/passive validity window without changing the physical
@@ -4787,6 +4858,7 @@ static void smoothaf_task_entry(void *arg)
     smoothaf_observability_end_context_best_effort();
 #endif
     smoothaf_d1_end_task_owner(task_id);
+    if (smoothaf_tracking_preset_pending) smoothaf_tracking_preset_apply();
     smoothaf_session_finished_ms = (uint32_t)get_ms_clock();
     if (smoothaf_lock())
     {
@@ -5813,28 +5885,34 @@ static MENU_SELECT_FUNC(smoothaf_start_af_select)
 {
     (void)priv;
     (void)delta;
-    if (smoothaf_vlog_af.armed || smoothaf_vlog_af.awaiting_result ||
-        smoothaf_vlog_af.continuous_armed)
-    {
-        smoothaf_start_af_pending = 1;
-        smoothaf_last_block = SMOOTHAF_BLOCK_BUSY;
-        return;
-    }
     if (smoothaf_is_task_running() && !smoothaf_monitor_task_requested)
     {
         smoothaf_last_block = SMOOTHAF_BLOCK_OWNERSHIP;
         return;
     }
-    if (smoothaf_monitor_task_requested)
+    if (!smoothaf_monitor.enabled && !smoothaf_task_exited)
     {
-        /* The monitor owns terminal publication and restart consumption.  Even
-         * when its worker is between passes, do not start an episode from the
-         * menu callback. */
-        smoothaf_start_af_pending = 1;
-        smoothaf_last_block = SMOOTHAF_BLOCK_BUSY;
+        smoothaf_last_block = SMOOTHAF_BLOCK_ENDING;
         return;
     }
-    smoothaf_vlog_af_start_episode_now();
+    /* Start is explicit consent to enable movement in an active AF mode.
+     * OFF and DRY RUN keep their existing meaning. */
+    if (smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_OFF)
+    {
+        smoothaf_last_block = SMOOTHAF_BLOCK_DISABLED;
+        return;
+    }
+    if (smoothaf_vlog_af_mode != SMOOTHAF_VLOG_AF_DRY_RUN && !smoothaf_enabled)
+        smoothaf_enable_select(&smoothaf_enabled, 1);
+    if (!smoothaf_monitor.enabled)
+        smoothaf_monitor_toggle_select(0, 0);
+    if (smoothaf_monitor.enabled && smoothaf_monitor_task_requested &&
+        !smoothaf_cancel && !smoothaf_task_stop_requested)
+    {
+        smoothaf_authorization_prepare_explicit_episode(&smoothaf_authorization);
+        smoothaf_start_af_pending = 1;
+        smoothaf_last_block = SMOOTHAF_BLOCK_NONE;
+    }
 }
 
 static MENU_SELECT_FUNC(smoothaf_controller_root_select)
@@ -6124,30 +6202,15 @@ static int smoothaf_vlog_af_arm_block_reason(void)
 
 static MENU_SELECT_FUNC(smoothaf_tracking_preset_select)
 {
-    if (smoothaf_enabled || smoothaf_monitor.enabled || smoothaf_is_task_running() ||
-        smoothaf_monitor_task_requested || smoothaf_vlog_af.armed ||
-        smoothaf_vlog_af.continuous_armed || RECORDING_H264 || RECORDING_CUSTOM ||
-        RECORDING_RAW)
-    {
-        smoothaf_last_block = SMOOTHAF_BLOCK_BUSY;
-        return;
-    }
-    smoothaf_operation_mode = SMOOTHAF_OPERATION_AUTO;
-    smoothaf_adaptive_stages = 0;
-    smoothaf_post_move_settle = SMOOTHAF_POST_MOVE_SETTLE_50;
-    smoothaf_vlog_algorithm = SMOOTHAF_ALGORITHM_ADAPTIVE_HC;
-    smoothaf_vlog_direction = SMOOTHAF_VLOG_DIRECTION_AUTO;
-    smoothaf_vlog_step = 3;
-    smoothaf_vlog_metric = SMOOTHAF_METRIC_SAD;
-    smoothaf_monitor_interval = SMOOTHAF_MONITOR_INTERVAL_100;
-    smoothaf_monitor.interval_index = smoothaf_monitor_interval;
-    smoothaf_vlog_episode_limit = SMOOTHAF_TRACKING_COMMANDS;
-    smoothaf_far_focus_recovery = 0;
-    smoothaf_movie_active_experimental = 0;
-    smoothaf_vlog_af_mode = SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS;
-    smoothaf_vlog_algorithm_apply_at_episode_boundary();
-    smoothaf_controller_selection_refresh();
-    smoothaf_last_block = SMOOTHAF_BLOCK_NONE;
+    if (smoothaf_is_task_running() || smoothaf_monitor_task_requested)
+        smoothaf_tracking_preset_pending = 1;
+    else
+        smoothaf_tracking_preset_apply();
+}
+
+static MENU_UPDATE_FUNC(smoothaf_tracking_preset_update)
+{
+    MENU_SET_VALUE("%s", smoothaf_tracking_preset_pending ? "PENDING" : "Apply");
 }
 
 static void smoothaf_vlog_af_start_episode_now(void)
@@ -7100,7 +7163,8 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "Movie Active Exp", .priv = &smoothaf_movie_active_experimental, .max = 1,
           .help = "Permit Adaptive HC movement during H.264 recording for this boot." },
         { .name = "Tracking Preset", .select = smoothaf_tracking_preset_select,
-          .help = "Idle, Enable OFF. Sets continuous AUTO 3/2, 6+4 max, 100ms. Movie Exp OFF. Does not arm." },
+          .update = smoothaf_tracking_preset_update,
+          .help = "Continuous AUTO 3/2, 6+4 max, 100ms. Applies at a safe boundary; Start AF arms." },
         { .name = "Mode", .priv = &smoothaf_operation_mode,
           .min = SMOOTHAF_OPERATION_AUTO, .max = SMOOTHAF_OPERATION_EPISODE,
           .choices = CHOICES("AUTO", "EPISODE"),
@@ -7120,7 +7184,7 @@ static struct menu_entry smoothaf_menu[] =
       .help = "Toggle periodic read-only monitoring; independent from Enable and movement authorization." },
     { .name = "Start AF", .select = smoothaf_start_af_select,
       .update = smoothaf_start_af_update,
-      .help = "Start one safe episode, or queue a restart at the next terminal boundary." },
+      .help = "Start AF: enables movement and monitoring as needed in active modes." },
     { .name = "Smart AF", .select = menu_open_submenu,
       .children = (struct menu_entry[]){
         { .name = "AF Direction", .priv = &smoothaf_vlog_direction,
@@ -7645,6 +7709,7 @@ static unsigned int smoothaf_init(void)
     smoothaf_movie_automatic_session = 0;
     smoothaf_movie_start_pending = 0;
     smoothaf_start_af_pending = 0;
+    smoothaf_tracking_preset_pending = 0;
     smoothaf_af_episode_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
     smoothaf_af_last_terminal_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
     smoothaf_af_episode_technical_block_reason = 0;
