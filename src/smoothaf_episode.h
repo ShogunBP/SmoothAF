@@ -166,7 +166,24 @@ static inline int smoothaf_episode_on_auto_score(
     /* The first useful probe is already on the uphill path. Seed the HC
      * from its actual episode coordinate, without replaying the move or
      * charging it to both budgets. On a flat pair, extend the second side. */
-    if (af->fast_tracking && af->auto_probe_lighting_valid &&
+    if (af->continuous_armed && af->adaptive_enabled && af->auto_probe_lighting_valid &&
+        (phase == SMOOTHAF_VLOG_AUTO_FIRST_MOVE ||
+         phase == SMOOTHAF_VLOG_AUTO_OPPOSITE_MOVE) &&
+        score > af->initial_score + smoothaf_auto_deadband(af->initial_score))
+    {
+        /* Smart AF already has a useful direction and a measured best.
+         * Continue from here instead of replaying the same probe. */
+        af->auto_probe_phase = SMOOTHAF_VLOG_AUTO_DONE;
+        af->auto_probe_done = 1;
+        af->auto_probe_selected_direction = af->direction;
+        af->auto_probe_result = phase == SMOOTHAF_VLOG_AUTO_FIRST_MOVE
+            ? SMOOTHAF_AUTO_FIRST_IMPROVED : SMOOTHAF_AUTO_OPPOSITE_IMPROVED;
+        af->adaptive_trend = score - af->initial_score;
+        af->adaptive_movements = 1;
+        return 0;
+    }
+    if (af->fast_tracking && af->algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC &&
+        af->auto_probe_lighting_valid &&
         (phase == SMOOTHAF_VLOG_AUTO_FIRST_MOVE ||
          phase == SMOOTHAF_VLOG_AUTO_OPPOSITE_MOVE))
     {
@@ -311,6 +328,12 @@ static inline int smoothaf_episode_next_command(
             af->adaptive_stage, af->adaptive_initial_step,
             af->adaptive_medium_step, af->adaptive_fine_step,
             effective_controller_step);
+        /* Undo an overshoot with the actual outgoing step, not an
+         * unrelated fine-step setting. Verify optically after the return. */
+        if (af->continuous_armed && af->adaptive_overshoot &&
+            af->best_position - af->current_position == af->direction * af->command_step &&
+            smoothaf_stage_step_valid(af->command_step))
+            adaptive_step = af->command_step;
         if (adaptive_step > 0)
         {
             if (af->adaptive_stage == SMOOTHAF_STAGE_EXTREME &&
@@ -465,16 +488,52 @@ static inline int smoothaf_episode_on_score(
 
 /* A local maximum can already be under the ROI at startup. Both sides must
  * be significantly worse and the return must reproduce the initial score. */
+/* Select once per episode so each return uses the same physical step.
+ * A valid reference takes precedence. On first acquisition, use detail
+ * relative to total contrast as a heuristic, never as proof of focus. */
+static inline void smoothaf_episode_choose_probe(struct smoothaf_vlog_af *af,
+    const struct smoothaf_monitor *m, const struct smoothaf_monitor_sample *s,
+    int configured)
+{
+    af->controller_step = configured;
+    if (!af->continuous_armed || !af->auto_probe_enabled ||
+        (af->algorithm != SMOOTHAF_ALGORITHM_ADAPTIVE_HC && !af->adaptive_enabled))
+        return;
+    int moderate = m->reference_state == SMOOTHAF_MONITOR_REF_VALID
+                 ? s->score >= m->reference / 2
+                 : s->sad > 0 && s->laplacian > s->sad / 3;
+    if (configured < 3 || (moderate && !af->neutral_limit_streak))
+        af->controller_step = 2;
+    if (af->adaptive_enabled && af->controller_step == 2)
+    {
+        /* Do not replay a coarse sweep after a fine AUTO probe. */
+        smoothaf_stage_travel_begin(&af->adaptive_travel, 2, 2);
+        if (af->adaptive_medium_step > 2) af->adaptive_medium_step = 2;
+    }
+}
+
+static inline int smoothaf_episode_confirmed_peak(const struct smoothaf_vlog_af *af,
+                                                   int score)
+{
+    return af->continuous_armed &&
+           (af->algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC || af->adaptive_enabled) &&
+           af->episode_result == SMOOTHAF_VLOG_AF_RESULT_CONVERGED &&
+           (!af->auto_probe_enabled || af->auto_probe_lighting_valid) &&
+           af->best > af->initial_score + smoothaf_vlog_af_deadband(af->initial_score) &&
+           score >= af->best - smoothaf_peak_tolerance(af->best);
+}
+
 static inline int smoothaf_episode_origin_peak(const struct smoothaf_vlog_af *af)
 {
     int db = smoothaf_auto_deadband(af->baseline);
-    return af->algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC &&
+    int tolerance = smoothaf_peak_tolerance(af->baseline);
+    return (af->algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC || af->adaptive_enabled) &&
            af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
            af->auto_probe_enabled && af->auto_probe_done &&
            af->auto_probe_lighting_valid && af->current_position == 0 &&
            af->auto_probe_first_delta < -db && af->auto_probe_opposite_delta < -db &&
-           af->initial_score >= af->baseline - db &&
-           af->initial_score <= af->baseline + db;
+           af->initial_score >= af->baseline - tolerance &&
+           af->initial_score <= af->baseline + tolerance;
 }
 
 static inline void smoothaf_episode_finish_search(struct smoothaf_vlog_af *af,

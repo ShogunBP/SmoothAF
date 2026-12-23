@@ -127,6 +127,14 @@ static void test_stage_configuration_and_selection(void)
     {
         struct smoothaf_stage_travel travel;
         int step = 0;
+        smoothaf_stage_travel_begin(&travel, 4, 3);
+        for (int i = 0; i < 2; ++i)
+        {
+            CHECK(smoothaf_stage_travel_next(&travel, &step) && step == 2,
+                  "travel four never leaves an implicit Step 1");
+            smoothaf_stage_travel_commit(&travel);
+        }
+        CHECK(!travel.remaining, "two Step 2 commands complete travel four");
         smoothaf_stage_travel_begin(&travel, 5, 3);
         CHECK(smoothaf_stage_travel_next(&travel, &step) && step == 3 &&
               travel.remaining == 5,
@@ -591,8 +599,44 @@ static void test_task_failure_publication(void)
           "Movie Active Exp retry is not blocked by stale lifecycle state");
 }
 
+static void test_continuous_peak_feedback(void)
+{
+    struct smoothaf_adaptive_policy policy;
+    struct smoothaf_adaptive_hc hc;
+    smoothaf_adaptive_policy_default(&policy);
+    policy.continuous = 1;
+    policy.min_step = policy.initial_step = policy.max_step = 2;
+    smoothaf_adaptive_hc_init(&hc, &policy, 2970, 1);
+    CHECK(smoothaf_adaptive_hc_begin(&hc) == SMOOTHAF_ADAPTIVE_STEP &&
+          smoothaf_adaptive_hc_next_step(&hc, NULL, NULL), "begin peak approach");
+    CHECK(smoothaf_adaptive_hc_on_score(&hc, 11573) == SMOOTHAF_ADAPTIVE_STEP &&
+          smoothaf_adaptive_hc_next_step(&hc, NULL, NULL), "pass peak");
+    CHECK(smoothaf_adaptive_hc_on_score(&hc, 10520) == SMOOTHAF_ADAPTIVE_STEP &&
+          smoothaf_adaptive_hc_next_step(&hc, NULL, NULL), "return to peak");
+    CHECK(smoothaf_adaptive_hc_on_score(&hc, 11359) == SMOOTHAF_ADAPTIVE_CONFIRM,
+          "98 percent recovery needs a stationary reading");
+    struct smoothaf_adaptive_hc lost = hc;
+    CHECK(smoothaf_adaptive_hc_on_score(&hc, 11329) == SMOOTHAF_ADAPTIVE_LOCKED,
+          "near-peak confirmation holds");
+    CHECK(smoothaf_adaptive_hc_on_score(&lost, 10004) == SMOOTHAF_ADAPTIVE_NO_PROGRESS,
+          "large loss cannot lock");
+    struct smoothaf_vlog_af af;
+    smoothaf_vlog_af_init(&af);
+    smoothaf_vlog_af_arm_continuous(&af, 1, 1000);
+    smoothaf_vlog_af_start_continuous_episode(&af, 1, 1000);
+    af.fast_tracking = 1;
+    smoothaf_vlog_af_set_post_move_settle(&af, 120);
+    smoothaf_vlog_af_record_command(&af, 300);
+    CHECK(af.settle_until_ms == 420, "manual settle overrides fast default");
+    uint32_t deadline = af.deadline_ms;
+    CHECK(smoothaf_retry_lighting_sample(&af, 420) &&
+          !smoothaf_retry_lighting_sample(&af, 470) && deadline == af.deadline_ms,
+          "only one lighting retry per command with original timeout");
+}
+
 int main(void)
 {
+    test_continuous_peak_feedback();
     test_logger_callback_contract();
     test_runtime_fio_lifecycle_state();
     test_stage_configuration_and_selection();

@@ -154,8 +154,12 @@ bool smoothaf_persist_log_record(struct smoothaf_persist_log_buffer *buf,
     }
 
     uint32_t next_head = (buf->head + 1) & buf_mask(buf);
-    if (next_head == buf_producer_tail(buf)) {
-        /* Buffer full — drop record, increment counter */
+    uint32_t free_slots = (buf_producer_tail(buf) - next_head) & buf_mask(buf);
+    /* Preserve the next episode boundary and session totals under RAM
+     * pressure. Never evict records or initiate I/O from the producer. */
+    uint32_t reserve = !buf->build_id[0] || event_type == SMOOTHAF_PERSIST_LOG_SESSION_END
+                     ? 0u : event_type == SMOOTHAF_PERSIST_LOG_EPISODE_END ? 1u : 2u;
+    if (free_slots <= reserve) {
         logger_atomic_inc(&buf->dropped_count);
         producer_unlock(buf);
         return false;
@@ -576,6 +580,7 @@ static const char *event_name(uint16_t type) {
         case SMOOTHAF_PERSIST_LOG_MOVIE_GATE_REJECT: return "MOVIE_GATE_REJECT";
         case SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY: return "SAMPLE_RETRY";
         case SMOOTHAF_PERSIST_LOG_TRACKING: return "TRACKING";
+        case SMOOTHAF_PERSIST_LOG_AF_CONFIG: return "AF_CONFIG";
         case SMOOTHAF_PERSIST_LOG_BLOCKED: return "BLOCKED";
         case SMOOTHAF_PERSIST_LOG_OBS_SNAPSHOT_V1: return "OBS_SNAPSHOT_V1";
         case SMOOTHAF_PERSIST_LOG_ADAPTIVE_V1: return "ADAPTIVE_V1";

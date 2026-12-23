@@ -118,7 +118,7 @@ static int smoothaf_far_focus_recovery, smoothaf_vlog_metric, smoothaf_movie_act
 /* production globals */
 static unsigned clock_ms, starts, moves, first_lock, first_moves, last_drive, moved_at, relock;
 static int fast, lag, previous_pos, lens_ms;
-static int pos, target, flat, mirrored;
+static int pos, target, flat, mirrored, smart, light_glitch, invalid_frame;
 static unsigned get_ms_clock(void) { return clock_ms; }
 static void msleep(unsigned delay)
 {
@@ -155,16 +155,17 @@ static void smoothaf_monitor_toggle_select(void *priv,int delta)
 static int lens_focus(int dir, int step, int wait, int extra)
 {
     assert(wait == 1 && extra == 0);
-    assert(smoothaf_vlog_af.commands < (fast ? 10u : 16u));
+    assert(smoothaf_vlog_af.commands < (smart ? 12u : fast ? 10u : 16u));
     if (moves && smoothaf_vlog_af.commands)
     {
         unsigned gap = clock_ms - last_drive;
         assert(gap >= (fast ? 50u : 300u));
-        if (fast && smoothaf_vlog_af.score_delta != 0 && !lag)
+        if (fast && !smart && smoothaf_vlog_af.score_delta != 0 && !lag)
             assert(gap == 50u);
     }
     previous_pos = pos;
     assert(step == 2 || step == 3);
+    if (smart) assert(step == 2);
     assert(smoothaf_vlog_af.armed && !smoothaf_task_stop_requested);
     assert(++moves <= 48);
     pos += dir * step;
@@ -186,6 +187,14 @@ static int smoothaf_measure(int *score, int *mean, int *sad, int *lap)
     int visible = moves && clock_ms - last_drive < (unsigned)lag ? previous_pos : pos;
     if (mirrored) visible = -visible;
     *score = *sad = flat && target != 0 ? 1000 : 4000 - 160 * abs(visible - target);
+    if (smart)
+    {
+        *lap = *sad / 2;
+        if (moves == 1 && !light_glitch) { *mean = 140; light_glitch = 1; }
+        if (first_lock && !moved_at && (clock_ms / 50) % 4 < 2)
+            *score = *sad = 3880; /* 3% drift must not drive the motor. */
+        if (moved_at && !invalid_frame) { invalid_frame = 1; return 0; }
+    }
     return 1;
 }
 """
@@ -197,7 +206,7 @@ int main(void)
     assert(!smoothaf_enabled && !smoothaf_movie_active_experimental && !starts);
     assert(smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS);
     assert(smoothaf_vlog_algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC);
-    assert(smoothaf_monitor_interval == SMOOTHAF_MONITOR_INTERVAL_100);
+    assert(smoothaf_monitor_interval == SMOOTHAF_MONITOR_INTERVAL_50);
     assert(smoothaf_vlog_episode_limit == 6 && smoothaf_vlog_step == 3);
     assert(smoothaf_vlog_direction == SMOOTHAF_VLOG_DIRECTION_AUTO);
     /* Applying a preset with Enable ON is legal and does not arm a lens. */
@@ -265,22 +274,28 @@ int main(void)
         smoothaf_vlog_af_stop(&smoothaf_vlog_af);
         smoothaf_authorization_end_episode(&smoothaf_authorization);
     }
-    for (int run = 0; run < 5; run++)
-    for (flat = 0; flat <= 2; flat++)
+    for (int run = 0; run < 7; run++)
+    for (flat = 0; flat <= (run == 4 || run == 5 ? 0 : 2); flat++)
     {
         fast = run > 0;
         smoothaf_post_move_settle = fast ? SMOOTHAF_POST_MOVE_SETTLE_50 : SMOOTHAF_POST_MOVE_SETTLE_120;
-        mirrored = run == 4;
-        lag = run == 2 ? 80 : 0;
+        mirrored = run == 6;
+        smart = run == 4;
+        smoothaf_vlog_algorithm = smart ? SMOOTHAF_ALGORITHM_CURRENT_VLOG : SMOOTHAF_ALGORITHM_ADAPTIVE_HC;
+        smoothaf_adaptive_stages = smart;
+        smoothaf_vlog_algorithm_apply_at_episode_boundary();
+        lag = run == 2 ? 80 : run == 5 ? 120 : 0;
         lens_ms = run == 3 ? 400 : 100;
         first_lock = first_moves = last_drive = moved_at = relock = 0;
         clock_ms = moves = pos = 0;
         target = 12;
         smoothaf_vlog_af_mode = SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS;
         smoothaf_vlog_af_init(&smoothaf_vlog_af);
-        smoothaf_vlog_af_set_algorithm(&smoothaf_vlog_af, SMOOTHAF_ALGORITHM_ADAPTIVE_HC);
+        smoothaf_vlog_af_set_algorithm(&smoothaf_vlog_af, smoothaf_vlog_algorithm);
         smoothaf_vlog_episode_limit = fast ? SMOOTHAF_TRACKING_COMMANDS : 12;
-        smoothaf_monitor.interval_index = fast ? SMOOTHAF_MONITOR_INTERVAL_100 :
+        smoothaf_monitor.interval_index = run == 1 || smart ? SMOOTHAF_MONITOR_INTERVAL_50 :
+                                          run == 2 ? SMOOTHAF_MONITOR_INTERVAL_75 :
+                                          fast ? SMOOTHAF_MONITOR_INTERVAL_100 :
                                              SMOOTHAF_MONITOR_INTERVAL_250;
         smoothaf_monitor_interval = smoothaf_monitor.interval_index;
         smoothaf_authorization_init(&smoothaf_authorization);
@@ -300,9 +315,16 @@ int main(void)
             struct smoothaf_persist_log_record *r = &smoothaf_persist_log.ring[i];
             switch (r->event_type) {
             case SMOOTHAF_PERSIST_LOG_EPISODE_START: ++begins; break;
-            case SMOOTHAF_PERSIST_LOG_EPISODE_END: ++ends; break;
+            case SMOOTHAF_PERSIST_LOG_EPISODE_END:
+                if (smart) assert(r->payload[0] == SMOOTHAF_EPISODE_RESULT_CONVERGED);
+                ++ends; break;
+            case SMOOTHAF_PERSIST_LOG_AF_CONFIG:
+                if (smart) assert(r->payload[1] && r->payload[5] == 2);
+                break;
             case SMOOTHAF_PERSIST_LOG_COMMAND: ++commands; assert(begins > ends); break;
-            case SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY: ++retries; break;
+            case SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY:
+                if (smart) assert(r->payload[2] == 1 && r->payload[3] == 140);
+                ++retries; break;
             case SMOOTHAF_PERSIST_LOG_TRACKING:
                 quiet += r->payload[0] == SMOOTHAF_TRACK_QUIET;
                 hold += r->payload[0] == SMOOTHAF_TRACK_HOLD;
@@ -314,21 +336,22 @@ int main(void)
         if (fast && flat) assert(quiet == 1);
         if (fast && !flat) assert(hold >= 2);
         if (fast && lag) assert(retries);
+        if (smart) assert(light_glitch && invalid_frame && retries == 1);
         assert(!smoothaf_persist_fio.file_open_attempts);
         printf("(SIMULATION) fast=%d mirror=%d lens=%d lag=%d scenario=%d moves=%u episodes=%u pos=%d first=%ums/%u relock=%ums\n",
                fast, mirrored, lens_ms, lag, flat, moves, smoothaf_vlog_af.episodes_completed,
                pos, first_lock, first_moves, relock);
         fflush(stdout);
         assert(smoothaf_vlog_af.auto_probe_commands <= 4);
-        assert(smoothaf_vlog_af.algorithm_commands <= (fast ? 6u : 12u));
+        assert(smoothaf_vlog_af.algorithm_commands <= (smart ? 8u : fast ? 6u : 12u));
         if (!flat)
         {
             assert(smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_VALID);
             assert(pos == (mirrored ? -6 : 6) && smoothaf_vlog_af.episodes_completed == 2);
             assert(first_lock && relock);
-            assert(smoothaf_vlog_af.last_feedback_ms == (fast ? (lag ? 100u : 50u) : 200u));
+            assert(smoothaf_vlog_af.last_feedback_ms == (fast ? (lag > 100 ? 150u : lag ? 100u : 50u) : 200u));
             assert(smoothaf_vlog_af.total_lens_ms == smoothaf_vlog_af.lens_calls * lens_ms);
-            if (fast) assert(first_moves <= 8 && moves < 21);
+            if (fast) assert(first_moves <= (smart ? 10u : 8u) && moves < 21);
             if (mirrored) assert(first_moves == 6);
             if (run == 1) assert(first_lock <= 1300 && relock <= 1750);
             if (run == 2) assert(first_lock <= 1700 && relock <= 2100);
@@ -442,6 +465,7 @@ with tempfile.TemporaryDirectory() as tmp:
     log = Path(tmp) / "ML/LOGS/SMTH000.LOG"
     reader = ["python3", str(root / "tools/analisar_af.py"), str(log)]
     report = subprocess.run(reader, text=True, capture_output=True, check=True).stdout
+    assert "Adaptive HC" in report and "sondagens AUTO" in report
     assert "WAIT SCENE" in report and "HOLD" in report and "AVISO" not in report
     log.write_bytes(log.read_bytes().split(b"SESSION_END")[0])
     damaged = subprocess.run(reader, text=True, capture_output=True)

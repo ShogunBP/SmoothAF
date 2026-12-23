@@ -20,27 +20,31 @@ Revisão da base `188a1ef`. Esta branch contém código experimental para a 600D
 
 O preset é uma ação de configuração. Ao carregar o módulo, o modo começa em OFF. Não há simulação de half shutter, chamada ao AF nativo nem ajuste de ISO por esta rotina. A exposição automática da câmera continua independente.
 
-1. Selecione **AF Operation → Tracking Preset**. Isso define ACTIVE CONTINUOUS, Adaptive HC, AUTO, SAD, passo 3, intervalo ocioso de 100 ms e limite de 6 comandos do algoritmo. Desliga Far Focus Recovery e preserva a autorização Movie Active Exp. Pode ser aplicado com o monitor em execução: PENDING indica espera pelo limite seguro da operação atual. Uma sessão de AF ativa retoma com os novos parâmetros. Por si só, o preset não inicia o motor.
+1. Selecione **AF Operation → Tracking Preset**. Isso define ACTIVE CONTINUOUS, Adaptive HC, AUTO, SAD, passo máximo 3, intervalo e estabilização de 50 ms e limite de 6 comandos do algoritmo. Desliga Far Focus Recovery e preserva a autorização Movie Active Exp. Pode ser aplicado com o monitor em execução: PENDING indica espera pelo limite seguro da operação atual. Uma sessão de AF ativa retoma com os novos parâmetros. Por si só, o preset não inicia o motor.
 2. Para **LiveView fotográfico**, após a validação abaixo, pressione **Start AF** uma vez. O módulo ativa Enable e Monitoring automaticamente no modo ativo. Use Stop para encerrar. A lente precisa estar em AF. O cabo HDMI não altera as permissões. Em Movie sem REC o módulo ainda bloqueia o movimento. A saída HDMI precisa de teste próprio.
 3. Para **H.264**, após validar o uso manual, deixe **Monitoring OFF** antes de REC, habilite **Enable** e **Movie Active Exp** explicitamente com o modo contínuo selecionado. O início da gravação tenta iniciar o monitor. Um monitor já ativo impede esse início automático. RAW/custom e controladores concorrentes continuam bloqueados.
 4. Em **AF Performance**, observe AF State, AF Session, EP Result, Lens Calls, AF CMDs This EP, AUTO Probe CMDs, Algorithm CMDs, AF Fail Streak e Next EP Block. HOLD significa referência válida e monitor estável. ACQ LIMIT significa aquisição esgotada. PAUSED exige investigar o erro e encerrar a sessão antes de tentar novamente.
 
 ## Busca rápida e confirmação
 
-A combinação ACTIVE CONTINUOUS, Adaptive HC e Sample Int de 100 ms ativa o caminho rápido no início de cada episódio. O intervalo de 100 ms é o mínimo do menu. Para comparar com a primeira versão, use 250 ms e AF CMD Limit 12. Pare e reinicie o monitor depois de mudar o intervalo.
+Em ACTIVE CONTINUOUS, Adaptive HC e Smart AF usam o caminho rápido com Sample Int de 50, 75 ou 100 ms. O preset escolhe Adaptive HC. Smart AF mantém o orçamento próprio e os ajustes de estágios. A seleção de Post-Move Settle vale para o próximo movimento.
+
+No AUTO contínuo, a primeira sondagem prefere passo 2 se o score ainda atingir metade da referência válida. Na primeira aquisição, usa como indício de detalhe Laplacian maior que um terço do SAD. Essa relação é experimental e depende da cena. Uma busca sem ganho permite nova tentativa com passo 3 quando configurado. Um deslocamento lógico 4 do Smart AF é dividido em 2 + 2, com medição entre comandos. Um passo 1 selecionado explicitamente nos estágios continua disponível.
+
+Um retorno com até 5% de perda em relação ao pico permite confirmação estacionária. O Smart AF encerra o episódio confirmado e deixa o monitor vigiar a imagem. A queda moderada exige quatro leituras confiáveis consecutivas com score instantâneo e suavizado abaixo de 85% da referência. A detecção de queda forte do monitor continua independente. Start AF permite nova tentativa durante WAIT SCENE.
 
 | Etapa | Versão inicial do preset | Preset rápido |
 |---|---|---|
 | Pausa extra após a API da lente | 80 ms | 0 ms |
 | Primeira amostra após o retorno do adaptador | 120 ms | 50 ms |
 | Espera após o resultado antes de outro comando | 100 ms | 0 ms |
-| Intervalo em HOLD | 250 ms | 100 ms |
+| Intervalo em HOLD | 250 ms | 50 ms |
 | Janela de bloqueio após convergência | 1.000 ms | 100 ms |
 | Limite do algoritmo mais sondagem AUTO | 12 + até 4 | 6 + até 4 |
 
 O tempo de chamada de `lens_focus(direction, step, 1, 0)` se soma às esperas. O último parâmetro já era zero. O módulo usa uma chamada por vez para manter STOP, o limite de comandos e a relação entre movimento e leitura. Medir enquanto a chamada bloqueia exigiria outra tarefa ou um evento de quadro com dados sincronizados. Um quadro capturado no meio do movimento poderia sugerir um pico na posição errada. A documentação local [RESEARCH.md](RESEARCH.md) também registra limitações da fila assíncrona. O firmware interno de AF da Canon não foi analisado.
 
-Os 50 ms são uma escolha experimental que cobre um período nominal de quadro a 24 fps. Não há identificador de quadro nesse caminho. Uma leitura sem mudança significativa recebe outra oportunidade aos 100 ms, sem emitir comando. Ainda pode haver atraso superior a 100 ms ou ruído suficiente para enganar essa comparação. A confirmação de pico usa outra leitura estacionária. As proteções após falhas, o prazo e a espera de 2 s após aquisição malsucedida continuam ativos.
+Os 50 ms são uma escolha experimental que cobre um período nominal de quadro a 24 fps. Não há identificador de quadro nesse caminho. Uma leitura sem mudança significativa recebe outra oportunidade aos 100 ms, sem emitir comando. Se o score continuar idêntico, o monitor pode reler aos 150 ms. Uma mudança brusca de luz permite uma releitura após 50 ms antes de abandonar o movimento. O prazo do episódio permanece inalterado. Atrasos maiores e ruído ainda podem prejudicar a decisão. A confirmação de pico usa outra leitura estacionária. As proteções após falhas, o prazo e a espera de 2 s após aquisição malsucedida continuam ativos.
 
 AUTO aproveita o primeiro lado com ganho acima da tolerância. Se os dois lados forem planos, o controlador prolonga a sondagem do segundo lado com reserva para voltar. Após duas buscas neutras sem ganho e retorno estimado à origem, **WAIT SCENE** mantém a leitura sem mover a lente. Quatro leituras válidas com mudança superior a um sexto do contraste de espera e à tolerância liberam a nova avaliação. Uma nova referência também libera essa espera. Em **HOLD**, já existe uma referência válida. Em **WAIT SCENE**, o controlador está evitando buscas repetitivas. Uma mudança de alvo sem mudança suficiente de textura pode passar despercebida.
 
@@ -55,9 +59,11 @@ AUTO aproveita o primeiro lado com ganho acima da tolerância. Se os dois lados 
 - Próxima simplificação proposta após comparar os resultados físicos é manter somente preset, iniciar/parar e motivo da espera em uso normal. Mover os quatro algoritmos, métricas e orçamentos para opções avançadas. Separar a leitura do quadro e o comando da lente do controle de sessão. Manter diagnósticos e gravação em cartão fora da decisão de foco. Não remover as opções antigas até comparar lentes.
 - Ainda merecem revisão específica a concorrência entre callback de gravação e tarefa, a troca de métrica durante uma busca e o encerramento do loader. O teste lógico não simula interrupções reais. Evite trocar ajustes no meio de um episódio.
 
+O evento AF_CONFIG registra algoritmo, estágios ativos, métrica, intervalo em ms, estabilização em ms e passo inicial. SAMPLE_RETRY informa score, tempo após a chamada, indicador de mudança de luz e luminosidade média. O leitor mostra comandos e sondagens por passo. Quando a RAM satura, dois espaços ficam reservados para o próximo EPISODE_END e SESSION_END. Consulte os contadores de perdas antes de interpretar uma sessão longa.
+
 ## Validação reproduzível
 
-Execute `sh tests/run-host.sh` com GCC e Python 3. A suíte pública inclui os testes C, 42 casos do benchmark, regressão de menu, fixtures, D1 e 15 combinações no teste da tarefa. O teste Python compila o monitor, o adaptador de movimento, o preset e a lógica de início e fim de REC extraídos do módulo. Simula relógio, criação da tarefa, API da lente, imagem e telemetria. O teste de REC verifica autorização experimental desligada, três inícios sem duplicação, fim e mudança direta para RAW/custom.
+Execute `sh tests/run-host.sh` com GCC e Python 3. A suíte pública inclui os testes C, 42 casos do benchmark, regressão de menu, fixtures, D1 e 17 combinações no teste da tarefa. O teste Python compila o monitor, o adaptador de movimento, o preset e a lógica de início e fim de REC extraídos do módulo. Simula relógio, criação da tarefa, API da lente, imagem e telemetria. O teste de REC verifica autorização experimental desligada, três inícios sem duplicação, fim e mudança direta para RAW/custom.
 
 ### Resultados de simulação
 
@@ -65,9 +71,11 @@ Alvo na posição abstrata 12, depois 6, com queda de contraste de 24%. O tempo 
 
 | Preset e condições simuladas | Primeiro foco | Recuperação | Comandos totais |
 |---|---:|---:|---:|
-| Anterior, API de 100 ms | 4.820 ms | 5.180 ms | 21 |
-| Rápido, API de 100 ms | 1.250 ms | 1.700 ms | 15 |
-| Rápido, API de 100 ms e imagem atrasada 80 ms | 1.650 ms | 2.050 ms | 15 |
+| Anterior, API de 100 ms | 4.820 ms | 5.120 ms | 21 |
+| Rápido, API de 100 ms | 1.250 ms | 1.400 ms | 15 |
+| Rápido, API de 100 ms e imagem atrasada 80 ms | 1.650 ms | 1.900 ms | 15 |
+| Rápido, API de 100 ms e imagem atrasada 120 ms | 2.050 ms | 2.400 ms | 15 |
+| Smart AF, passo 2, luz transitória, oscilação de 3% e quadro inválido | 1.650 ms | 1.500 ms | 17 |
 | Rápido, API de 400 ms | 3.650 ms | 3.800 ms | 15 |
 | Rápido, API de 100 ms e alvo espelhado | 950 ms | 1.400 ms | 11 |
 

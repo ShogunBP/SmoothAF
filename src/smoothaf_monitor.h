@@ -445,11 +445,18 @@ static inline int smoothaf_vlog_af_deadband(int best)
     return relative > 24 ? relative : 24;
 }
 
+static inline int smoothaf_peak_tolerance(int score)
+{
+    int db = smoothaf_vlog_af_deadband(score);
+    return score / 20 > db ? score / 20 : db;
+}
+
 struct smoothaf_vlog_af
 {
     int mode;
     int algorithm;
     int fast_tracking;
+    int lighting_retried;
     int controller_initialized;
     int controller_step;
     /* Vlog Step is captured when an episode is configured.  Menu edits are
@@ -793,6 +800,21 @@ static inline int smoothaf_vlog_af_classic_hold_observe(
 
 /* A candidate is created only at a usable local plateau near the logical best.
  * An absolute score, or a single negative sample, is never enough. */
+static inline void smoothaf_vlog_af_open_candidate(
+    struct smoothaf_vlog_af *af, int score, int trend)
+{
+    af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_CANDIDATE;
+    af->adaptive_confirmations = 0;
+    af->adaptive_loss_observations = 0;
+    af->adaptive_candidate_score = score;
+    af->adaptive_candidate_position = af->current_position;
+    af->adaptive_candidate_trend = trend;
+    af->adaptive_candidate_stable = 0;
+    af->adaptive_candidate_texture = 0;
+    af->adaptive_candidate_confidence = 0;
+    af->adaptive_stage = SMOOTHAF_STAGE_HOLD;
+}
+
 static inline int smoothaf_vlog_af_adaptive_candidate_begin(
     struct smoothaf_vlog_af *af, int score, int trend)
 {
@@ -804,16 +826,7 @@ static inline int smoothaf_vlog_af_adaptive_candidate_begin(
         af->best <= af->initial_score + smoothaf_vlog_af_deadband(af->initial_score))
         return 0;
     if (trend < -deadband || trend > deadband) return 0;
-    af->adaptive_lifecycle = SMOOTHAF_ADAPTIVE_CANDIDATE;
-    af->adaptive_confirmations = 0;
-    af->adaptive_loss_observations = 0;
-    af->adaptive_candidate_score = score;
-    af->adaptive_candidate_position = af->current_position;
-    af->adaptive_candidate_trend = trend;
-    af->adaptive_candidate_stable = 0;
-    af->adaptive_candidate_texture = 0;
-    af->adaptive_candidate_confidence = 0;
-    af->adaptive_stage = SMOOTHAF_STAGE_HOLD;
+    smoothaf_vlog_af_open_candidate(af, score, trend);
     return 1;
 }
 
@@ -826,8 +839,10 @@ static inline int smoothaf_vlog_af_adaptive_observe(
     int deadband;
     int consistent;
     if (!smoothaf_vlog_af_adaptive_stages_active(af)) return 0;
-    deadband = smoothaf_vlog_af_deadband(af->adaptive_candidate_score);
+    deadband = af->continuous_armed ? smoothaf_peak_tolerance(af->adaptive_candidate_score)
+                                   : smoothaf_vlog_af_deadband(af->adaptive_candidate_score);
     consistent = confidence && texture && stable &&
+                 (!af->continuous_armed || score >= af->best - smoothaf_peak_tolerance(af->best)) &&
                  score + deadband >= af->adaptive_candidate_score &&
                  score <= af->adaptive_candidate_score + deadband;
     af->adaptive_trend = score - af->adaptive_candidate_score;
@@ -1390,6 +1405,7 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->mode = SMOOTHAF_VLOG_AF_OFF;
     af->algorithm = SMOOTHAF_ALGORITHM_CURRENT_VLOG;
     af->fast_tracking = 0;
+    af->lighting_retried = 0;
     af->controller_initialized = 0;
     af->controller_step = 1;
     af->episode_step = 0;
@@ -1617,6 +1633,7 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->adaptive_no_progress = 0;
     af->episode_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
     af->fast_tracking = 0;
+    af->lighting_retried = 0;
     af->controller_initialized = 0;
     af->controller_action = 0;
     af->controller_pending = 0;
@@ -1888,21 +1905,43 @@ static inline void smoothaf_vlog_af_begin_deadline(
 
 static inline uint32_t smoothaf_result_delay_ms(const struct smoothaf_vlog_af *af)
 {
-    return af->fast_tracking ? SMOOTHAF_TRACKING_SAMPLE_MS : SMOOTHAF_VLOG_AF_SETTLE_MS;
+    return af->post_move_settle_ms ? af->post_move_settle_ms : SMOOTHAF_VLOG_AF_SETTLE_MS;
 }
 
-/* A repeated score can be a stale frame. Retry once, without updating
- * either the reference or the controller, and keep the original deadline. */
+/* One suspect frame may straddle an exposure change. Do not feed it
+ * into either controller. Retain the original movement and timeout. */
+static inline int smoothaf_retry_lighting_sample(struct smoothaf_vlog_af *af,
+                                                  uint32_t now)
+{
+    if (!af->continuous_armed || !af->armed || !af->awaiting_result ||
+        af->mode != SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS ||
+        af->lighting_retried || af->controller_measure_only ||
+        af->adaptive_passive_measurement || af->classic_hold_passive_measurement ||
+        (int32_t)(now - af->settle_until_ms) < 0)
+        return 0;
+    af->lighting_retried = 1;
+    af->settle_until_ms = now + SMOOTHAF_TRACKING_SAMPLE_MS;
+    if (af->wait_ms <= UINT32_MAX - SMOOTHAF_TRACKING_SAMPLE_MS)
+        af->wait_ms += SMOOTHAF_TRACKING_SAMPLE_MS;
+    return 1;
+}
+
+/* A repeated score can be a stale frame. Allow a second retry only for
+ * an exact repeat. Never move or extend the original episode deadline. */
 static inline int smoothaf_retry_flat_sample(struct smoothaf_vlog_af *af,
                                              int score, uint32_t now)
 {
     if (!af->fast_tracking || !af->armed || !af->awaiting_result ||
         (int32_t)(now - af->settle_until_ms) < 0 ||
-        af->controller_measure_only ||
-        now - af->last_command_ms >= 2 * SMOOTHAF_TRACKING_SAMPLE_MS ||
+        af->controller_measure_only || af->adaptive_passive_measurement ||
+        af->classic_hold_passive_measurement || af->lighting_retried ||
+        now - af->last_command_ms >= (score == af->previous_score ? 3u : 2u) *
+                                      SMOOTHAF_TRACKING_SAMPLE_MS ||
         smoothaf_abs(score - af->previous_score) > smoothaf_deadband(af->previous_score))
         return 0;
-    af->settle_until_ms = af->last_command_ms + 2 * SMOOTHAF_TRACKING_SAMPLE_MS;
+    af->settle_until_ms = af->last_command_ms +
+        (now - af->last_command_ms < 2 * SMOOTHAF_TRACKING_SAMPLE_MS ? 2u : 3u) *
+        SMOOTHAF_TRACKING_SAMPLE_MS;
     if (af->wait_ms <= UINT32_MAX - SMOOTHAF_TRACKING_SAMPLE_MS)
         af->wait_ms += SMOOTHAF_TRACKING_SAMPLE_MS;
     return 1;
@@ -1928,6 +1967,7 @@ static inline void smoothaf_vlog_af_record_command_with_settle(
             af->max_command_interval_ms = interval;
     }
     af->last_command_ms = now;
+    af->lighting_retried = 0;
     if ((!af->auto_probe_enabled || af->auto_probe_done) &&
         af->recovery.phase == SMOOTHAF_RECOVERY_IDLE &&
         af->algorithm_commands != UINT32_MAX)
@@ -1946,9 +1986,7 @@ static inline void smoothaf_vlog_af_record_command_with_settle(
 static inline void smoothaf_vlog_af_record_command(
     struct smoothaf_vlog_af *af, uint32_t now)
 {
-    smoothaf_vlog_af_record_command_with_settle(
-        af, now, af->fast_tracking ? SMOOTHAF_TRACKING_SAMPLE_MS : af->post_move_settle_ms ? af->post_move_settle_ms
-                                         : SMOOTHAF_VLOG_AF_SETTLE_MS);
+    smoothaf_vlog_af_record_command_with_settle(af, now, smoothaf_result_delay_ms(af));
 }
 
 static inline void smoothaf_vlog_af_set_post_move_settle(
@@ -2026,8 +2064,10 @@ static inline int smoothaf_vlog_af_passive_after_limit_allowed(
         af->mode == SMOOTHAF_VLOG_AF_DRY_RUN)
         return 0;
     block = smoothaf_vlog_af_command_block_reason_for(af, mode, enabled, now);
-    return block == SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT &&
-           smoothaf_vlog_af_classic_hold_active(af) &&
+    if (block != SMOOTHAF_VLOG_AF_BLOCK_EPISODE_LIMIT) return 0;
+    if (af->continuous_armed && smoothaf_vlog_af_adaptive_stages_active(af))
+        return af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CANDIDATE;
+    return smoothaf_vlog_af_classic_hold_active(af) &&
            (af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CANDIDATE ||
             af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_CONVERGED ||
             af->classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_REACQUIRE);
@@ -2263,6 +2303,8 @@ static inline int smoothaf_vlog_af_record_result(
     int limit = (int)smoothaf_vlog_af_algorithm_command_limit(af);
     int adaptive = af->adaptive_enabled &&
                    af->algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG;
+    int returned = af->adaptive_overshoot && af->current_position == af->best_position &&
+                   delta > deadband && score <= af->best + deadband;
     if (!adaptive)
         af->adaptive_no_progress = 0;
     af->post_move_score = score;
@@ -2273,6 +2315,22 @@ static inline int smoothaf_vlog_af_record_result(
     {
         af->best = score;
         af->best_position = af->current_position;
+    }
+    /* A measured return to a previously improved peak, or a near-flat
+     * crest, deserves stationary verification even on the last command.
+     * A rising slope alone is never sufficient. */
+    if (adaptive && af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
+        af->continuous_armed && af->automatic_rearm_armed &&
+        af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_SEARCHING &&
+        af->best > af->initial_score + smoothaf_vlog_af_deadband(af->initial_score) &&
+        score >= af->best - smoothaf_peak_tolerance(af->best) &&
+        (returned || (delta <= deadband && delta >= -smoothaf_peak_tolerance(af->best))))
+    {
+        smoothaf_vlog_af_open_candidate(af, score, delta);
+        af->previous_score = score;
+        af->episode_result = SMOOTHAF_VLOG_AF_RESULT_NO_IMPROVEMENT;
+        af->state = SMOOTHAF_VLOG_AF_PROBING;
+        return 1;
     }
     if (smoothaf_vlog_af_classic_hold_result(af, score))
         return 1;
@@ -2312,8 +2370,11 @@ static inline int smoothaf_vlog_af_record_result(
         af->neutral_limit_streak = 0;
         af->previous_score = score;
         af->episode_result = SMOOTHAF_VLOG_AF_RESULT_IMPROVED;
-        af->cooldown_until_ms = now + SMOOTHAF_VLOG_AF_COOLDOWN_MS;
-        af->state = SMOOTHAF_VLOG_AF_COOLDOWN;
+        /* Fast Smart AF has already waited for settled feedback. */
+        af->cooldown_until_ms = adaptive && af->fast_tracking ? now
+                               : now + SMOOTHAF_VLOG_AF_COOLDOWN_MS;
+        af->state = adaptive && af->fast_tracking
+                  ? SMOOTHAF_VLOG_AF_PROBING : SMOOTHAF_VLOG_AF_COOLDOWN;
         if ((af->mode == SMOOTHAF_VLOG_AF_ACTIVE ||
              af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS) &&
             af->automatic_rearm_armed && !adaptive)
@@ -2330,6 +2391,13 @@ static inline int smoothaf_vlog_af_record_result(
         }
         if (smoothaf_vlog_af_algorithm_commands_used(af) >= (uint32_t)limit)
         {
+            if (adaptive && af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
+                af->automatic_rearm_armed)
+            {
+                af->episode_result = SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT;
+                smoothaf_vlog_af_complete_automatic_episode(af, now);
+                return 1;
+            }
             af->armed = 0;
             af->state = SMOOTHAF_VLOG_AF_COMPLETE;
             af->cooldown_next_episode = 1;
@@ -2341,6 +2409,9 @@ static inline int smoothaf_vlog_af_record_result(
     if (delta < -deadband)
     {
         af->episode_result = SMOOTHAF_VLOG_AF_RESULT_WORSE;
+        /* Compare the return with the frame before that move. Comparing
+         * with the old peak mistakes a good return for a stale frame. */
+        if (adaptive && af->fast_tracking) af->previous_score = score;
         if (smoothaf_vlog_af_algorithm_commands_used(af) >= (uint32_t)limit)
         {
             af->episode_result = SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT;
@@ -2711,8 +2782,12 @@ static inline void smoothaf_monitor_tracking_update(
         m->scene_change_count = 0;
     }
     if (post_move || af->armed || !af->continuous_armed || af->safety_paused ||
-        af->algorithm != SMOOTHAF_ALGORITHM_ADAPTIVE_HC ||
-        !s->valid || !s->confident || m->state != SMOOTHAF_MONITOR_STABLE)
+        (af->algorithm != SMOOTHAF_ALGORITHM_ADAPTIVE_HC &&
+         !smoothaf_vlog_af_adaptive_stages_active(af)) ||
+        !s->valid || !s->confident ||
+        (m->state != SMOOTHAF_MONITOR_STABLE &&
+         !(m->state == SMOOTHAF_MONITOR_UNCERTAIN && m->confidence &&
+           !m->lighting_count && m->reference_state == SMOOTHAF_MONITOR_REF_VALID)))
     {
         m->tracking_drop_count = m->scene_change_count = 0;
         return;

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Leitor de sessões AF em TSV. Forneça os arquivos na ordem de gravação."""
 import argparse
+from collections import Counter
 from pathlib import Path
 from statistics import median
 
@@ -38,12 +39,20 @@ def analyze(paths):
                         warnings.append(f"{where} nova sessão sem SESSION_END anterior")
                     session, episode, starts, ends = True, None, 0, 0
                     sessions += 1
+                    steps_total, probes, results = Counter(), Counter(), Counter()
+                    lighting_retries = 0
                     print(f"Sessão {sessions}  build {data[0] & 0xffffffff:08x}  "
                           f"limite {data[2]}  AUTO {data[3]}  timeout {data[1]} ms")
                 elif event == "SESSION_END":
                     if not session or episode is not None or starts != ends or ends != data[2]:
                         warnings.append(f"{where} sessão ou episódios incompletos")
                     print(f"Fim da sessão  {data[1]} ms  {ends} episódios  motivo {data[0]}")
+                    if session:
+                        for step in sorted(steps_total):
+                            print(f"  Step {step}  {steps_total[step]} comandos  "
+                                  f"{probes[step]} sondagens AUTO")
+                        print(f"  Convergências {results[4]}  limites {results[11]}  "
+                              f"releituras por luz {lighting_retries}")
                     if data[3] or data[4]:
                         warnings.append(f"Contadores acumulados de perdas {data[3]}, contenção {data[4]}")
                     session, episode = False, None
@@ -52,6 +61,11 @@ def analyze(paths):
                         warnings.append(f"{where} início sem sessão ou episódio anterior aberto")
                     starts += 1
                     episode, baseline, commands = eid, data[1], []
+                elif event == "AF_CONFIG":
+                    controller = "Smart AF" if data[1] else label(
+                        ("Current Vlog", "Legacy HC", "Adaptive HC", "Normal AF"), data[0])
+                    print(f"  EP {eid}  {controller}  {label(('SAD', 'Laplacian'), data[2])}  "
+                          f"intervalo {data[3]} ms  estabilização {data[4]} ms  passo inicial {data[5]}")
                 elif event == "TRACKING":
                     print(f"  {ts} ms  {label(TRACK, data[0])}  score {data[1]}  referência {data[2]}")
                 elif event in ("TIMEOUT", "LIMIT", "BLOCKED", "CANCELLED", "SAFETY_PAUSED",
@@ -63,6 +77,8 @@ def analyze(paths):
                     if episode != eid:
                         warnings.append(f"{where} comando sem episódio (verifique Focus Test)")
                         continue
+                    if session:
+                        steps_total[data[2]] += 1
                     commands.append(dict(ts=ts, lens=data[3], step=data[1] * data[2],
                                          sample=None, retry=0, failed=False))
                 elif event in ("MEASUREMENT", "SAMPLE_RETRY", "COMMAND_ORIGIN"):
@@ -71,8 +87,12 @@ def analyze(paths):
                     cmd = commands[-1]
                     if event == "COMMAND_ORIGIN":
                         cmd["failed"] = data[4] == 0
+                        if session and data[1] == 2:
+                            probes[data[3]] += 1
                     elif event == "SAMPLE_RETRY":
                         cmd["retry"] += 1
+                        if session and data[2] == 1:
+                            lighting_retries += 1
                         cmd["sample"] = None
                     elif cmd["sample"] is None and data[4] and data[5]:
                         cmd["sample"] = (ts - cmd["ts"]) & 0xffffffff
@@ -81,6 +101,8 @@ def analyze(paths):
                         warnings.append(f"{where} final sem início correspondente")
                         continue
                     ends += 1
+                    if session:
+                        results[data[0]] += 1
                     episode = None
                     if len(commands) != data[5]:
                         warnings.append(f"EP {eid} com {len(commands)} comandos registrados e "

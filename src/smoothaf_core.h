@@ -721,6 +721,10 @@ static inline enum smoothaf_adaptive_action smoothaf_adaptive_hc_on_score(
         struct smoothaf_adaptive_hc *hc, int score)
 {
     int db = smoothaf_deadband(hc->best);
+    /* Real returns vary more than adjacent frames. Keep the stricter
+     * improvement threshold for deciding direction and leaving a plateau. */
+    int peak_db = hc->policy.continuous && hc->best / 20 > db
+                ? hc->best / 20 : db;
 
     hc->current = score;
     if (score < hc->policy.min_score)
@@ -730,7 +734,7 @@ static inline enum smoothaf_adaptive_action smoothaf_adaptive_hc_on_score(
 
     if (hc->phase == SMOOTHAF_ADAPTIVE_PHASE_CONFIRM)
     {
-        if (score + db < hc->best)
+        if (score + peak_db < hc->best)
         {
             /* A lost confirmation at the estimated peak gives no direction. */
             hc->confirmations = 0;
@@ -758,7 +762,7 @@ static inline enum smoothaf_adaptive_action smoothaf_adaptive_hc_on_score(
         if (hc->pos != hc->best_pos)
             return smoothaf_adaptive_hc_schedule(hc,
                 hc->pos < hc->best_pos ? 1 : -1, hc->step);
-        if (score + db < hc->best)
+        if (score + peak_db < hc->best)
             return SMOOTHAF_ADAPTIVE_NO_PROGRESS;
         hc->confirmations = 1;
         if (hc->phase == SMOOTHAF_ADAPTIVE_PHASE_RETURN &&

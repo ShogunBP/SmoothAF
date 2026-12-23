@@ -129,6 +129,21 @@ static void test_empty_full(void) {
     PASS();
 }
 
+static void test_session_reserves_terminal_records(void) {
+    TEST("session_reserves_terminal_records");
+    struct smoothaf_persist_log_buffer buf;
+    reset_logger(&buf);
+    enable_logger(&buf);
+    ASSERT_TRUE(smoothaf_persist_log_session_start(&buf, 1, "600D", 8000, 6, 1), "start");
+    for (unsigned i = 0; i < SMOOTHAF_LOG_BUF_ENTRIES; ++i)
+        smoothaf_persist_log_record(&buf, 2, SMOOTHAF_PERSIST_LOG_MEASUREMENT, 1, NULL);
+    ASSERT_TRUE(smoothaf_persist_log_get_dropped(&buf) > 0, "pressure counted");
+    ASSERT_TRUE(smoothaf_persist_log_episode_end(&buf, 3, 1, 4, 122, 0, 121, 0, 2), "end episode");
+    ASSERT_TRUE(smoothaf_persist_log_session_end(&buf, 4, 1, 3, 1), "end session");
+    ASSERT_TRUE(smoothaf_persist_log_is_full(&buf), "terminal records filled the reserve");
+    PASS();
+}
+
 static void test_wrap_around(void) {
     TEST("wrap_around");
     struct smoothaf_persist_log_buffer buf;
@@ -1433,6 +1448,7 @@ int main(void) {
 
     test_init_shutdown();
     test_empty_full();
+    test_session_reserves_terminal_records();
     test_wrap_around();
     test_overflow_ordering();
     test_record_integrity();

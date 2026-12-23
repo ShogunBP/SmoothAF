@@ -164,6 +164,9 @@ static inline int smoothaf_stage_travel_next(
     if (!travel || travel->pending || travel->remaining <= 0) return 0;
     chunk = travel->remaining > SMOOTHAF_STAGE_DRIVER_MAX_STEP
           ? SMOOTHAF_STAGE_DRIVER_MAX_STEP : travel->remaining;
+    /* Avoid an ineffective single-step tail on the 600D. Each chunk
+     * still requires independent authorization and a fresh observation. */
+    if (travel->remaining == 4) chunk = 2;
     travel->pending = chunk;
     if (step) *step = chunk;
     return 1;

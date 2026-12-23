@@ -117,6 +117,7 @@ typedef enum smoothaf_persist_log_event_type {
     SMOOTHAF_PERSIST_LOG_C34_CONTROLLER_V1 = 26,
     SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY     = 27,  /* score, elapsed since lens return */
     SMOOTHAF_PERSIST_LOG_TRACKING         = 28,  /* status, score, reference, state, epoch, streak */
+    SMOOTHAF_PERSIST_LOG_AF_CONFIG        = 30,  /* algorithm, stages, metric, interval, settle, step */
     SMOOTHAF_PERSIST_LOG_BLOCKED          = 29,  /* AF block, camera block, state, commands */
 
 } smoothaf_persist_log_event_type_e;
@@ -574,7 +575,7 @@ void smoothaf_persist_log_set_write_fail_next(bool fail);
  * AUTO_PROBE:         [0]=phase, [1]=direction, [2]=score, [3]=delta, [4]=lighting_valid
  * COMMAND:            [0]=cmd_index, [1]=direction, [2]=step, [3]=lens_ms,
  *                     [4]=planned settle_ms, [5]=reserved (feedback arrives later)
- * SAMPLE_RETRY:       [0]=score, [1]=ms from lens return to ignored sample
+ * SAMPLE_RETRY:       [0]=score, [1]=ms from lens return, [2]=lighting retry, [3]=mean
  * TRACKING:           [0]=smoothaf_track_status, [1]=score, [2]=reference,
  *                     [3]=monitor state, [4]=epoch, [5]=neutral limit streak
  * BLOCKED:            [0]=AF block, [1]=last camera block, [2]=prior state, [3]=commands
