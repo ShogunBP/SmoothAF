@@ -280,7 +280,7 @@ function Select-InteractivePromotion(
     Write-Host ''
     Write-Host "=== Promover Release para Versão Final ($versionTag) ===" -ForegroundColor Cyan
     if ($skippedDirty -gt 0) {
-        Write-Host "  (Nota: $skippedDirty release(s) '-dirty' ocultado(s) — versões finais exigem commit limpo)" -ForegroundColor Yellow
+        Write-Host "  (Nota: $skippedDirty release(s) '-dirty' ocultado(s) - versoes finais exigem commit limpo)" -ForegroundColor Yellow
     }
 
     if ($candidates.Count -eq 0) {
