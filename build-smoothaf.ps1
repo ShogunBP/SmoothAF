@@ -421,6 +421,37 @@ function Invoke-PromoteVersion(
     Write-Output "NEXT_RELEASE_BASE=v$nextMajor"
 }
 
+# Publishing is optional and only runs after a successful local promotion.
+function Publish-GitHubVersion([string]$VersionTag, [string]$VersionDir) {
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        throw 'GitHub CLI (gh) nao encontrado. Instale-o e execute gh auth login.'
+    }
+    $metaPath = Join-Path $VersionDir 'ARTIFACT_METADATA.md'
+    $module = Join-Path $VersionDir 'smoothaf.mo'
+    $manifest = Join-Path $VersionDir 'SHA256.txt'
+    $meta = Get-Content -LiteralPath $metaPath -Raw
+    if ($meta -notmatch '(?m)^-\s*Commit:\s*([0-9a-fA-F]{7,40})\s*$') {
+        throw 'O commit de origem nao foi encontrado nos metadados.'
+    }
+    $commit = $Matches[1]
+    $repo = (& gh repo view --json nameWithOwner --jq .nameWithOwner 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $repo -notmatch '^[^/\s]+/[^/\s]+$') {
+        throw "Nao foi possivel identificar o repositorio ou a conta GitHub. $repo"
+    }
+    $fullCommit = (& gh api "repos/$repo/commits/$commit" --jq .sha 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $fullCommit -notmatch '^[0-9a-fA-F]{40}$') {
+        throw "O commit $commit nao foi encontrado no GitHub. $fullCommit"
+    }
+    # Refuse an existing tag, even when no release exists for it.
+    $existingTag = (& git -C $ProjectRoot ls-remote --tags origin "refs/tags/$VersionTag" 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "Nao foi possivel verificar a tag remota. $existingTag" }
+    if ($existingTag) { throw "A tag $VersionTag ja existe no remoto. Nenhuma release foi criada." }
+    $notes = "SmoothAF $VersionTag. Compilacao a partir do commit $fullCommit. Consulte ARTIFACT_METADATA.md e SHA256.txt para detalhes."
+    & gh release create $VersionTag $module $manifest $metaPath --repo $repo --target $fullCommit --title "SmoothAF $VersionTag" --notes $notes
+    if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar. Verifique no GitHub se a release foi criada parcialmente antes de tentar novamente.' }
+    Write-Host "Release $VersionTag publicada em $repo." -ForegroundColor Green
+}
+
 function Publish-ArmVerifyArtifact([string]$SourceModule, [string]$BuildId, [string]$Commit) {
     $sourceFullPath = (Resolve-Path -LiteralPath $SourceModule).Path
     if (-not (Test-Path -LiteralPath $sourceFullPath -PathType Leaf)) {
@@ -523,7 +554,20 @@ if ($PromoteVersion) {
             exit 0
         }
     }
+    $promotedMajor = if ($TargetMajor -ge 0) { $TargetMajor } else { (Get-CurrentMajorVersion $OutputRoot) + 1 }
+    $promotedTag = "v$promotedMajor.0"
     Invoke-PromoteVersion -FromReleaseTag $selectedFromRelease -RequestedMajor $TargetMajor -ArtifactsRoot $OutputRoot
+    if (-not $NonInteractive) {
+        $answer = (Read-Host "Publicar $promotedTag como GitHub Release agora? [s/N]").Trim()
+        if ($answer -match '^(?i:s|sim|y|yes)$') {
+            try {
+                Publish-GitHubVersion -VersionTag $promotedTag -VersionDir (Join-Path $OutputRoot (Join-Path 'versions' $promotedTag))
+            } catch {
+                Write-Warning "Versao local criada, mas publicacao no GitHub falhou: $_"
+                Write-Warning "Confira releases e tags existentes no GitHub antes de tentar novamente."
+            }
+        }
+    }
     exit 0
 }
 
