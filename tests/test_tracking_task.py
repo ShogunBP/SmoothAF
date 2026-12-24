@@ -57,6 +57,14 @@ stubs = r"""
 static struct smoothaf_authorization smoothaf_authorization;
 static int smoothaf_vlog_af_mode, smoothaf_operation_mode, smoothaf_post_move_settle;
 static int smoothaf_adaptive_stages, smoothaf_adaptive_budget = 8;
+static int smoothaf_spike_filter = 1;
+static int smoothaf_smart_peak = 5;
+static int smoothaf_smart_loss = 15;
+static int smoothaf_smart_far = 1;
+static int smoothaf_smart_max = 3;
+static int smoothaf_classic_peak = 5;
+static int smoothaf_classic_loss = 15;
+static int smoothaf_classic_min = 2;
 static int smoothaf_extreme_step = 4, smoothaf_medium_step = 3, smoothaf_fine_step = 2;
 static void smoothaf_vlog_algorithm_apply_at_episode_boundary(void);
 #define smoothaf_af_overlay_publish(...) ((void)0)
@@ -165,7 +173,7 @@ static int lens_focus(int dir, int step, int wait, int extra)
     }
     previous_pos = pos;
     assert(step == 2 || step == 3);
-    if (smart) assert(step == 2);
+    if (smart && !flat) assert(step == 2);
     assert(smoothaf_vlog_af.armed && !smoothaf_task_stop_requested);
     assert(++moves <= 48);
     pos += dir * step;
@@ -187,7 +195,7 @@ static int smoothaf_measure(int *score, int *mean, int *sad, int *lap)
     int visible = moves && clock_ms - last_drive < (unsigned)lag ? previous_pos : pos;
     if (mirrored) visible = -visible;
     *score = *sad = flat && target != 0 ? 1000 : 4000 - 160 * abs(visible - target);
-    if (smart)
+    if (smart && !flat)
     {
         *lap = *sad / 2;
         if (moves == 1 && !light_glitch) { *mean = 140; light_glitch = 1; }
@@ -202,6 +210,11 @@ main = r"""
 int main(void)
 {
     smoothaf_movie_recording_init(&smoothaf_movie_recording);
+    smoothaf_tracking_preset_pending = 2;
+    smoothaf_classic_peak = 8;
+    smoothaf_tracking_preset_apply();
+    assert(smoothaf_adaptive_stages_active && smoothaf_smart_far && smoothaf_smart_peak == 5);
+    assert(smoothaf_classic_peak == 8 && smoothaf_adaptive_budget == 8);
     load_preset();
     assert(!smoothaf_enabled && !smoothaf_movie_active_experimental && !starts);
     assert(smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS);
@@ -275,7 +288,7 @@ int main(void)
         smoothaf_authorization_end_episode(&smoothaf_authorization);
     }
     for (int run = 0; run < 7; run++)
-    for (flat = 0; flat <= (run == 4 || run == 5 ? 0 : 2); flat++)
+    for (flat = 0; flat <= (run == 4 ? 1 : run == 5 ? 0 : 2); flat++)
     {
         fast = run > 0;
         smoothaf_post_move_settle = fast ? SMOOTHAF_POST_MOVE_SETTLE_50 : SMOOTHAF_POST_MOVE_SETTLE_120;
@@ -309,21 +322,26 @@ int main(void)
         smoothaf_persist_session_start();
         smoothaf_episode_begin(SMOOTHAF_EPISODE_EVENT_ARM);
         smoothaf_monitor_task();
-        unsigned begins = 0, ends = 0, commands = 0, retries = 0, quiet = 0, hold = 0;
+        unsigned far = 0, tuning = 0, begins = 0, ends = 0, commands = 0, retries = 0, quiet = 0, hold = 0;
         assert(!smoothaf_persist_log_get_dropped(&smoothaf_persist_log));
         for (unsigned i = 0; i < smoothaf_persist_log.head; ++i) {
             struct smoothaf_persist_log_record *r = &smoothaf_persist_log.ring[i];
             switch (r->event_type) {
+            case SMOOTHAF_PERSIST_LOG_FAR_START: ++far; break;
+            case SMOOTHAF_PERSIST_LOG_AF_TUNING:
+                assert(r->payload[0] == 5 && r->payload[1] == 15);
+                assert(r->payload[4] == smart);
+                ++tuning; break;
             case SMOOTHAF_PERSIST_LOG_EPISODE_START: ++begins; break;
             case SMOOTHAF_PERSIST_LOG_EPISODE_END:
-                if (smart) assert(r->payload[0] == SMOOTHAF_EPISODE_RESULT_CONVERGED);
+                if (smart && !flat) assert(r->payload[0] == SMOOTHAF_EPISODE_RESULT_CONVERGED);
                 ++ends; break;
             case SMOOTHAF_PERSIST_LOG_AF_CONFIG:
-                if (smart) assert(r->payload[1] && r->payload[5] == 2);
+                if (smart && !flat) assert(r->payload[1] && r->payload[5] == 2);
                 break;
             case SMOOTHAF_PERSIST_LOG_COMMAND: ++commands; assert(begins > ends); break;
             case SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY:
-                if (smart) assert(r->payload[2] == 1 && r->payload[3] == 140);
+                if (smart && !flat) assert(r->payload[2] == 1 && r->payload[3] == 140);
                 ++retries; break;
             case SMOOTHAF_PERSIST_LOG_TRACKING:
                 quiet += r->payload[0] == SMOOTHAF_TRACK_QUIET;
@@ -333,10 +351,11 @@ int main(void)
             }
         }
         assert(begins == ends && ends == smoothaf_vlog_af.episodes_completed && commands == moves);
+        assert(tuning && far == (unsigned)(smart && flat));
         if (fast && flat) assert(quiet == 1);
         if (fast && !flat) assert(hold >= 2);
         if (fast && lag) assert(retries);
-        if (smart) assert(light_glitch && invalid_frame && retries == 1);
+        if (smart && !flat) assert(light_glitch && invalid_frame && retries == 1);
         assert(!smoothaf_persist_fio.file_open_attempts);
         printf("(SIMULATION) fast=%d mirror=%d lens=%d lag=%d scenario=%d moves=%u episodes=%u pos=%d first=%ums/%u relock=%ums\n",
                fast, mirrored, lens_ms, lag, flat, moves, smoothaf_vlog_af.episodes_completed,
@@ -365,7 +384,7 @@ int main(void)
         else
         {
             assert(pos == 0 && smoothaf_vlog_af.episodes_completed == (fast ? 2u : 3u));
-            if (fast) assert(moves == 16 && smoothaf_monitor.quiet_score);
+            if (fast) assert(moves == (smart ? 10u : 16u) && smoothaf_monitor.quiet_score);
             assert(smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_PROVISIONAL);
         }
     }

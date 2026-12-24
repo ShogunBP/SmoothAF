@@ -40,7 +40,7 @@ def analyze(paths):
                     session, episode, starts, ends = True, None, 0, 0
                     sessions += 1
                     steps_total, probes, results = Counter(), Counter(), Counter()
-                    lighting_retries = 0
+                    lighting_retries = spike_retries = far_starts = 0
                     print(f"Sessão {sessions}  build {data[0] & 0xffffffff:08x}  "
                           f"limite {data[2]}  AUTO {data[3]}  timeout {data[1]} ms")
                 elif event == "SESSION_END":
@@ -52,7 +52,7 @@ def analyze(paths):
                             print(f"  Step {step}  {steps_total[step]} comandos  "
                                   f"{probes[step]} sondagens AUTO")
                         print(f"  Convergências {results[4]}  limites {results[11]}  "
-                              f"releituras por luz {lighting_retries}")
+                              f"releituras por luz {lighting_retries}  picos {spike_retries}  Far Focus {far_starts}")
                     if data[3] or data[4]:
                         warnings.append(f"Contadores acumulados de perdas {data[3]}, contenção {data[4]}")
                     session, episode = False, None
@@ -66,6 +66,12 @@ def analyze(paths):
                         ("Current Vlog", "Legacy HC", "Adaptive HC", "Normal AF"), data[0])
                     print(f"  EP {eid}  {controller}  {label(('SAD', 'Laplacian'), data[2])}  "
                           f"intervalo {data[3]} ms  estabilização {data[4]} ms  passo inicial {data[5]}")
+                elif event == "AF_TUNING":
+                    print(f"  EP {eid}  tolerância {data[0]}%  perda HOLD {data[1]}%  "
+                          f"passos {data[2]}..{data[3]}  Far habilitado {data[4]}  ROI {data[5]}")
+                elif event == "FAR_START" and session:
+                    far_starts += 1
+                    print(f"  EP {eid}  Far Focus iniciado  score {data[0]}  limites seguidos {data[1]}")
                 elif event == "TRACKING":
                     print(f"  {ts} ms  {label(TRACK, data[0])}  score {data[1]}  referência {data[2]}")
                 elif event in ("TIMEOUT", "LIMIT", "BLOCKED", "CANCELLED", "SAFETY_PAUSED",
@@ -93,6 +99,8 @@ def analyze(paths):
                         cmd["retry"] += 1
                         if session and data[2] == 1:
                             lighting_retries += 1
+                        elif session and data[2] == 2:
+                            spike_retries += 1
                         cmd["sample"] = None
                     elif cmd["sample"] is None and data[4] and data[5]:
                         cmd["sample"] = (ts - cmd["ts"]) & 0xffffffff

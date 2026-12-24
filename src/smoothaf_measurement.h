@@ -48,4 +48,43 @@ static inline int smoothaf_measurement_frame_read(
     return 1;
 }
 
+
+/* Pick once before acquiring a reference. Keep the same pixels through
+ * probe, return and HOLD. Side values are in units of one 64px window. */
+static inline int smoothaf_measure_tracking_roi(
+    const struct smoothaf_measurement_frame *frame, int metric, int *side,
+    int *mean, int *sad, int *lap)
+{
+    if (!smoothaf_measurement_frame_valid(frame)) return 0;
+    int left = smoothaf_roi_left(frame->width);
+    const uint8_t *center = frame->data + smoothaf_roi_top(frame->height) * frame->pitch + left * 2;
+    int select = *side == 2;
+    int offset = select ? 0 : *side;
+    if (offset < -1 || offset > 1 ||
+        left + offset * SMOOTHAF_ROI_SIZE < 0 ||
+        left + (offset + 1) * SMOOTHAF_ROI_SIZE > frame->width) return 0;
+    smoothaf_measure_all(center + offset * SMOOTHAF_ROI_SIZE * 2, frame->pitch, sad, lap, mean);
+    if (!select) return 1;
+    int best = metric == SMOOTHAF_METRIC_LAPLACIAN ? *lap : *sad;
+    if (best < 2048 && frame->width >= 3 * SMOOTHAF_ROI_SIZE)
+    {
+        for (int d = -1; d <= 1; d += 2)
+        {
+            int a, b, y;
+            smoothaf_measure_all(center + d * SMOOTHAF_ROI_SIZE * 2, frame->pitch, &a, &b, &y);
+            int score = metric == SMOOTHAF_METRIC_LAPLACIAN ? b : a;
+            if (score >= 256 && score > best + best / 2 && smoothaf_has_confidence(score, y))
+            {
+                offset = d;
+                best = score;
+                *sad = a;
+                *lap = b;
+                *mean = y;
+            }
+        }
+    }
+    if (smoothaf_has_confidence(best, *mean)) *side = offset;
+    return 1;
+}
+
 #endif

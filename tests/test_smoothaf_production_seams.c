@@ -198,6 +198,20 @@ static void test_measurement_frame_seam(void)
           "valid simulated VRAM frame is measurable");
     CHECK(score == 0 && mean == 0 && sad == 0 && laplacian == 0,
           "flat simulated VRAM publishes deterministic zero metrics");
+    int side = 2;
+    int x0 = smoothaf_roi_left(frame.width) + SMOOTHAF_ROI_SIZE;
+    for (int y = 208; y < 272; ++y)
+        for (int x = x0; x < x0 + 64; ++x)
+            frame_data[y * frame.pitch + smoothaf_y_offset(x)] = (x & 2) ? 200 : 50;
+    CHECK(smoothaf_measure_tracking_roi(&frame, SMOOTHAF_METRIC_SAD, &side, &mean, &sad, &laplacian)
+          && side == 1 && sad > 256, "weak center selects textured right edge");
+    memset(frame_data, 80, sizeof(frame_data));
+    CHECK(smoothaf_measure_tracking_roi(&frame, SMOOTHAF_METRIC_SAD, &side, &mean, &sad, &laplacian)
+          && side == 1 && sad == 0, "tracking does not switch windows during HOLD");
+    frame.width = 64;
+    CHECK(!smoothaf_measure_tracking_roi(&frame, SMOOTHAF_METRIC_SAD, &side, &mean, &sad, &laplacian),
+          "geometry change cannot shift the selected side outside the frame");
+    frame.width = 720;
     frame.data = 0;
     CHECK(!smoothaf_measurement_frame_valid(&frame) &&
           !smoothaf_measurement_frame_read(&frame, SMOOTHAF_METRIC_SAD,

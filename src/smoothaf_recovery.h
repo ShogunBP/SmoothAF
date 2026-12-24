@@ -7,7 +7,7 @@
  * camera-independent state machine: the camera adapter only owns the actual
  * lens command and image sample.  It never sweeps without a command budget. */
 #define SMOOTHAF_RECOVERY_COARSE_STEP 3
-#define SMOOTHAF_RECOVERY_FINE_STEP   1
+#define SMOOTHAF_RECOVERY_FINE_STEP   2
 #define SMOOTHAF_RECOVERY_MAX_COMMANDS 8
 #define SMOOTHAF_RECOVERY_TRIGGER_SCORE (SMOOTHAF_MIN_SCORE * 4)
 
@@ -168,6 +168,8 @@ static inline int smoothaf_recovery_next(struct smoothaf_recovery *recovery,
                                ? SMOOTHAF_RECOVERY_FINE_STEP
                                : SMOOTHAF_RECOVERY_COARSE_STEP) : -delta;
     }
+    /* Split a four-unit return into 2+2. Never leave a one-unit tail. */
+    if (delta == 4 || delta == -4) recovery->next_step = 2;
     if (direction) *direction = recovery->next_direction;
     if (step) *step = recovery->next_step;
     recovery->pending_position = recovery->position +
@@ -209,7 +211,7 @@ static inline int smoothaf_recovery_on_score(struct smoothaf_recovery *recovery,
             recovery->target = -recovery->direction * SMOOTHAF_RECOVERY_COARSE_STEP;
             return 1;
         }
-        recovery->target = recovery->position + recovery->direction;
+        recovery->target = recovery->position - recovery->direction * SMOOTHAF_RECOVERY_FINE_STEP;
         recovery->phase = SMOOTHAF_RECOVERY_FINE;
         recovery->next_step = SMOOTHAF_RECOVERY_FINE_STEP;
         return 1;
@@ -217,15 +219,11 @@ static inline int smoothaf_recovery_on_score(struct smoothaf_recovery *recovery,
     if (recovery->phase == SMOOTHAF_RECOVERY_FINE)
     {
         recovery->sequence++;
-        if (recovery->sequence == 4)
-        {
-            recovery->target = recovery->best_position;
-            recovery->phase = SMOOTHAF_RECOVERY_RETURN;
-            return 1;
-        }
         recovery->target = recovery->best_position;
         recovery->phase = SMOOTHAF_RECOVERY_RETURN;
-        return 1;
+        /* The fine sample can itself be the best. Finish on that frame,
+         * without asking the adapter for a zero-distance command. */
+        if (recovery->position != recovery->target) return 1;
     }
     if (recovery->phase == SMOOTHAF_RECOVERY_RETURN)
     {

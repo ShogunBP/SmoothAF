@@ -580,6 +580,8 @@ static const char *event_name(uint16_t type) {
         case SMOOTHAF_PERSIST_LOG_MOVIE_GATE_REJECT: return "MOVIE_GATE_REJECT";
         case SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY: return "SAMPLE_RETRY";
         case SMOOTHAF_PERSIST_LOG_TRACKING: return "TRACKING";
+        case SMOOTHAF_PERSIST_LOG_AF_TUNING: return "AF_TUNING";
+        case SMOOTHAF_PERSIST_LOG_FAR_START: return "FAR_START";
         case SMOOTHAF_PERSIST_LOG_AF_CONFIG: return "AF_CONFIG";
         case SMOOTHAF_PERSIST_LOG_BLOCKED: return "BLOCKED";
         case SMOOTHAF_PERSIST_LOG_OBS_SNAPSHOT_V1: return "OBS_SNAPSHOT_V1";

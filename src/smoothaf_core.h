@@ -264,8 +264,16 @@ enum smoothaf_result
     SMOOTHAF_RESULT_ERROR,
 };
 
+static inline int smoothaf_peak_band(int score, int pct)
+{
+    if (pct < 1 || pct > 10) pct = 5;
+    int band = score / 100 * pct + score % 100 * pct / 100;
+    return band > 24 ? band : 24;
+}
+
 struct smoothaf_hc
 {
+    int peak_pct;
     int initial;        /* score at relative position 0 */
     int current;        /* last measured score */
     int best;           /* best score observed */
@@ -421,6 +429,7 @@ static inline void smoothaf_hc_init(struct smoothaf_hc *hc, int initial, int dir
 {
     hc->initial = initial;
     hc->current = initial;
+    hc->peak_pct = 0;
     hc->best = initial;
     hc->best_pos = 0;
     hc->pos = 0;
@@ -449,7 +458,9 @@ static inline enum smoothaf_hc_action smoothaf_hc_next_move(struct smoothaf_hc *
 static inline enum smoothaf_hc_action smoothaf_hc_confirm(struct smoothaf_hc *hc,
                                                       int score)
 {
-    if (score >= hc->best - smoothaf_deadband(hc->best))
+    int tolerance = hc->peak_pct ? smoothaf_peak_band(hc->best, hc->peak_pct)
+                                 : smoothaf_deadband(hc->best);
+    if (score >= hc->best - tolerance)
     {
         hc->confirmations++;
         if (hc->confirmations >= 2)
@@ -570,6 +581,7 @@ struct smoothaf_adaptive_policy
     int confirmations;
     int min_score;
     int continuous;
+    int peak_pct;
 };
 
 struct smoothaf_adaptive_hc
@@ -611,6 +623,7 @@ static inline void smoothaf_adaptive_policy_default(
     policy->confirmations = SMOOTHAF_ADAPTIVE_CONFIRMATIONS;
     policy->min_score = SMOOTHAF_ADAPTIVE_MIN_SCORE;
     policy->continuous = 0;
+    policy->peak_pct = 5;
 }
 
 static inline int smoothaf_adaptive_clamp(const struct smoothaf_adaptive_policy *p,
@@ -723,8 +736,8 @@ static inline enum smoothaf_adaptive_action smoothaf_adaptive_hc_on_score(
     int db = smoothaf_deadband(hc->best);
     /* Real returns vary more than adjacent frames. Keep the stricter
      * improvement threshold for deciding direction and leaving a plateau. */
-    int peak_db = hc->policy.continuous && hc->best / 20 > db
-                ? hc->best / 20 : db;
+    int peak_db = hc->policy.continuous
+                ? smoothaf_peak_band(hc->best, hc->policy.peak_pct) : db;
 
     hc->current = score;
     if (score < hc->policy.min_score)
@@ -865,6 +878,7 @@ enum smoothaf_normal_action
 
 struct smoothaf_normal_af
 {
+    int peak_pct;
     int initial;
     int current;
     int best;
@@ -891,6 +905,7 @@ static inline void smoothaf_normal_af_init(struct smoothaf_normal_af *af,
     af->best_pos = 0;
     af->pos = 0;
     af->direction = direction < 0 ? -1 : 1;
+    af->peak_pct = 0;
     af->step = step < 1 ? 1 : step;
     af->commands = 0;
     af->reversals = 0;
@@ -988,6 +1003,8 @@ static inline enum smoothaf_normal_action smoothaf_normal_af_on_score(
                 af->best_pos > af->pos ? 1 : -1);
     }
 
+    if (af->peak_pct && score < af->best - smoothaf_peak_band(af->best, af->peak_pct))
+        return SMOOTHAF_NORMAL_LIMIT;
     af->confirmations++;
     if (af->confirmations >= 2)
     {

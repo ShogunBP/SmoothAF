@@ -1347,13 +1347,19 @@ static void test_best_recovered_bad_return(void)
     smoothaf_recovery_commit_move(&recovery);
     smoothaf_recovery_on_score(&recovery, 500);  /* best = 500 at position 0 */
 
-    /* BRACKET 2: move to -2 */
+    /* BRACKET 2: move to -3 */
     smoothaf_recovery_next(&recovery, NULL, NULL);
     smoothaf_recovery_commit_move(&recovery);
     smoothaf_recovery_on_score(&recovery, 400);
 
-    /* FINE: move toward best_position (0) */
+    /* FINE: extend the opposite bracket by two units. */
     smoothaf_recovery_next(&recovery, NULL, NULL);
+    smoothaf_recovery_commit_move(&recovery);
+    smoothaf_recovery_on_score(&recovery, 400);
+
+    /* Return from -5 via -2. One physical command cannot span five. */
+    CHECK(smoothaf_recovery_next(&recovery, NULL, NULL) && recovery.next_step == 3,
+          "return begins with a coarse step");
     smoothaf_recovery_commit_move(&recovery);
     smoothaf_recovery_on_score(&recovery, 400);
 
@@ -1390,8 +1396,14 @@ static void test_best_recovered_confirmed_return(void)
     smoothaf_recovery_commit_move(&recovery);
     smoothaf_recovery_on_score(&recovery, 400);
 
-    /* FINE: move toward best_position (0) */
+    /* FINE: extend the opposite bracket by two units. */
     smoothaf_recovery_next(&recovery, NULL, NULL);
+    smoothaf_recovery_commit_move(&recovery);
+    smoothaf_recovery_on_score(&recovery, 400);
+
+    /* Return from -5 via -2. One physical command cannot span five. */
+    CHECK(smoothaf_recovery_next(&recovery, NULL, NULL) && recovery.next_step == 3,
+          "return begins with a coarse step");
     smoothaf_recovery_commit_move(&recovery);
     smoothaf_recovery_on_score(&recovery, 400);
 
@@ -2109,8 +2121,41 @@ static void test_session_command_history_does_not_block_new_episodes(void)
           "Enable OFF cancels an armed continuous episode");
 }
 
+static void test_continuous_tuning(void)
+{
+    struct smoothaf_vlog_af af;
+    struct smoothaf_monitor m;
+    struct smoothaf_monitor_sample s = {0};
+    CHECK(smoothaf_peak_band(4000, 1) == 40 && smoothaf_peak_band(4000, 10) == 400 &&
+          smoothaf_peak_band(4000, 0) == 200 && smoothaf_peak_band(80, 1) == 24,
+          "peak tolerance follows percentage, fallback and noise floor");
+    smoothaf_vlog_af_init(&af);
+    af.continuous_armed = 1;
+    smoothaf_monitor_init(&m, 0, 0);
+    m.state = SMOOTHAF_MONITOR_STABLE;
+    m.reference_state = SMOOTHAF_MONITOR_REF_VALID;
+    m.reference = 4000;
+    s.valid = s.confident = 1;
+    m.smoothed = s.score = 3200;
+    m.loss_pct = 30;
+    for (int i = 0; i < 6; i++) smoothaf_monitor_tracking_update(&m, &af, &s, 0);
+    CHECK(!m.possible_blur, "20 percent drop stays in a 30 percent HOLD");
+    m.loss_pct = 15;
+    for (int i = 0; i < 3; i++) smoothaf_monitor_tracking_update(&m, &af, &s, 0);
+    CHECK(!m.possible_blur, "drop needs consecutive confirmations");
+    smoothaf_monitor_tracking_update(&m, &af, &s, 0);
+    CHECK(m.possible_blur, "20 percent drop releases a 15 percent HOLD");
+    af.mode = SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS;
+    af.armed = af.awaiting_result = af.fast_tracking = 1;
+    af.previous_score = 4000;
+    CHECK(!smoothaf_retry_spike(&af, 5000, 100) && smoothaf_retry_spike(&af, 7000, 100) &&
+          !smoothaf_retry_spike(&af, 7000, 150) && af.settle_until_ms == 150,
+          "a large gain costs at most one extra stationary reading");
+}
+
 int main(void)
 {
+    test_continuous_tuning();
     struct smoothaf_monitor m;
     struct smoothaf_monitor_sample s;
     int from;

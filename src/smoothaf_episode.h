@@ -105,6 +105,7 @@ static inline void smoothaf_episode_controller_init(
     {
         smoothaf_hc_init(&af->legacy_controller, af->initial_score,
                          af->direction);
+        if (af->continuous_armed) af->legacy_controller.peak_pct = af->peak_pct;
         /* Reserve the first movement during initialization, matching the
          * controller's later on-score reservations. */
         af->controller_pending =
@@ -114,7 +115,8 @@ static inline void smoothaf_episode_controller_init(
     {
         smoothaf_adaptive_policy_default(&policy);
         policy.continuous = af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS;
-        policy.min_step = policy.continuous && step == 3 ? 2 : step;
+        policy.peak_pct = af->peak_pct;
+        policy.min_step = policy.continuous && step == 3 && af->step_floor != 3 ? 2 : step;
         policy.initial_step = step;
         policy.max_step = step;
         policy.max_commands = (int)smoothaf_vlog_af_algorithm_command_limit(af);
@@ -127,6 +129,7 @@ static inline void smoothaf_episode_controller_init(
     {
         smoothaf_normal_af_init(&af->normal_controller, af->initial_score,
                                 af->direction, step);
+        if (af->continuous_armed) af->normal_controller.peak_pct = af->peak_pct;
         af->controller_action = smoothaf_normal_af_begin(
             &af->normal_controller);
     }
@@ -502,7 +505,7 @@ static inline void smoothaf_episode_choose_probe(struct smoothaf_vlog_af *af,
     int moderate = m->reference_state == SMOOTHAF_MONITOR_REF_VALID
                  ? s->score >= m->reference / 2
                  : s->sad > 0 && s->laplacian > s->sad / 3;
-    if (configured < 3 || (moderate && !af->neutral_limit_streak))
+    if (configured < 3 || (af->step_floor != 3 && moderate && !af->neutral_limit_streak))
         af->controller_step = 2;
     if (af->adaptive_enabled && af->controller_step == 2)
     {
@@ -516,17 +519,17 @@ static inline int smoothaf_episode_confirmed_peak(const struct smoothaf_vlog_af 
                                                    int score)
 {
     return af->continuous_armed &&
-           (af->algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC || af->adaptive_enabled) &&
+           (af->algorithm != SMOOTHAF_ALGORITHM_CURRENT_VLOG || af->adaptive_enabled) &&
            af->episode_result == SMOOTHAF_VLOG_AF_RESULT_CONVERGED &&
            (!af->auto_probe_enabled || af->auto_probe_lighting_valid) &&
            af->best > af->initial_score + smoothaf_vlog_af_deadband(af->initial_score) &&
-           score >= af->best - smoothaf_peak_tolerance(af->best);
+           score >= af->best - smoothaf_peak_band(af->best, af->peak_pct);
 }
 
 static inline int smoothaf_episode_origin_peak(const struct smoothaf_vlog_af *af)
 {
     int db = smoothaf_auto_deadband(af->baseline);
-    int tolerance = smoothaf_peak_tolerance(af->baseline);
+    int tolerance = smoothaf_peak_band(af->baseline, af->peak_pct);
     return (af->algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC || af->adaptive_enabled) &&
            af->mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
            af->auto_probe_enabled && af->auto_probe_done &&

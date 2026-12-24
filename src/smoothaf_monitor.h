@@ -445,17 +445,12 @@ static inline int smoothaf_vlog_af_deadband(int best)
     return relative > 24 ? relative : 24;
 }
 
-static inline int smoothaf_peak_tolerance(int score)
-{
-    int db = smoothaf_vlog_af_deadband(score);
-    return score / 20 > db ? score / 20 : db;
-}
-
 struct smoothaf_vlog_af
 {
     int mode;
     int algorithm;
     int fast_tracking;
+    int peak_pct, far_enabled, step_floor, step_ceiling, spike_retried;
     int lighting_retried;
     int controller_initialized;
     int controller_step;
@@ -745,7 +740,8 @@ static inline int smoothaf_vlog_af_classic_hold_observe(
     int deadband;
     int consistent;
     if (!smoothaf_vlog_af_classic_hold_active(af)) return 0;
-    deadband = smoothaf_vlog_af_deadband(af->classic_hold_candidate_score);
+    deadband = af->continuous_armed ? smoothaf_peak_band(af->classic_hold_candidate_score, af->peak_pct)
+                                   : smoothaf_vlog_af_deadband(af->classic_hold_candidate_score);
     consistent = confidence && texture && stable &&
                  score + deadband >= af->classic_hold_candidate_score &&
                  score <= af->classic_hold_candidate_score + deadband;
@@ -839,10 +835,10 @@ static inline int smoothaf_vlog_af_adaptive_observe(
     int deadband;
     int consistent;
     if (!smoothaf_vlog_af_adaptive_stages_active(af)) return 0;
-    deadband = af->continuous_armed ? smoothaf_peak_tolerance(af->adaptive_candidate_score)
+    deadband = af->continuous_armed ? smoothaf_peak_band(af->adaptive_candidate_score, af->peak_pct)
                                    : smoothaf_vlog_af_deadband(af->adaptive_candidate_score);
     consistent = confidence && texture && stable &&
-                 (!af->continuous_armed || score >= af->best - smoothaf_peak_tolerance(af->best)) &&
+                 (!af->continuous_armed || score >= af->best - smoothaf_peak_band(af->best, af->peak_pct)) &&
                  score + deadband >= af->adaptive_candidate_score &&
                  score <= af->adaptive_candidate_score + deadband;
     af->adaptive_trend = score - af->adaptive_candidate_score;
@@ -1389,6 +1385,7 @@ struct smoothaf_monitor
     int quiet_epoch;
     int recovery_count;
     int lighting_count;
+    int loss_pct, rising_count, roi_side;
     int have_reference;
     int reference_state;
     int reference_reason;
@@ -1405,7 +1402,11 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->mode = SMOOTHAF_VLOG_AF_OFF;
     af->algorithm = SMOOTHAF_ALGORITHM_CURRENT_VLOG;
     af->fast_tracking = 0;
-    af->lighting_retried = 0;
+    af->peak_pct = 5;
+    af->far_enabled = 0;
+    af->step_floor = 2;
+    af->step_ceiling = 3;
+    af->lighting_retried = af->spike_retried = 0;
     af->controller_initialized = 0;
     af->controller_step = 1;
     af->episode_step = 0;
@@ -1633,7 +1634,11 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->adaptive_no_progress = 0;
     af->episode_result = SMOOTHAF_VLOG_AF_RESULT_NONE;
     af->fast_tracking = 0;
-    af->lighting_retried = 0;
+    af->peak_pct = 5;
+    af->far_enabled = 0;
+    af->step_floor = 2;
+    af->step_ceiling = 3;
+    af->lighting_retried = af->spike_retried = 0;
     af->controller_initialized = 0;
     af->controller_action = 0;
     af->controller_pending = 0;
@@ -1928,6 +1933,16 @@ static inline int smoothaf_retry_lighting_sample(struct smoothaf_vlog_af *af,
 
 /* A repeated score can be a stale frame. Allow a second retry only for
  * an exact repeat. Never move or extend the original episode deadline. */
+static inline int smoothaf_retry_spike(struct smoothaf_vlog_af *af, int score, uint32_t now)
+{
+    if (!af->fast_tracking || af->spike_retried || af->previous_score <= 0 ||
+        score <= af->previous_score + af->previous_score / 2 ||
+        !smoothaf_retry_lighting_sample(af, now)) return 0;
+    /* Share the single extra frame allowance with exposure retries. */
+    af->spike_retried = 1;
+    return 1;
+}
+
 static inline int smoothaf_retry_flat_sample(struct smoothaf_vlog_af *af,
                                              int score, uint32_t now)
 {
@@ -1967,7 +1982,7 @@ static inline void smoothaf_vlog_af_record_command_with_settle(
             af->max_command_interval_ms = interval;
     }
     af->last_command_ms = now;
-    af->lighting_retried = 0;
+    af->lighting_retried = af->spike_retried = 0;
     if ((!af->auto_probe_enabled || af->auto_probe_done) &&
         af->recovery.phase == SMOOTHAF_RECOVERY_IDLE &&
         af->algorithm_commands != UINT32_MAX)
@@ -2323,8 +2338,8 @@ static inline int smoothaf_vlog_af_record_result(
         af->continuous_armed && af->automatic_rearm_armed &&
         af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_SEARCHING &&
         af->best > af->initial_score + smoothaf_vlog_af_deadband(af->initial_score) &&
-        score >= af->best - smoothaf_peak_tolerance(af->best) &&
-        (returned || (delta <= deadband && delta >= -smoothaf_peak_tolerance(af->best))))
+        score >= af->best - smoothaf_peak_band(af->best, af->peak_pct) &&
+        (returned || (delta <= deadband && delta >= -smoothaf_peak_band(af->best, af->peak_pct))))
     {
         smoothaf_vlog_af_open_candidate(af, score, delta);
         af->previous_score = score;
@@ -2516,6 +2531,9 @@ static inline void smoothaf_monitor_init(struct smoothaf_monitor *m, int metric,
     m->state = SMOOTHAF_MONITOR_IDLE;
     m->metric = metric;
     m->interval_index = smoothaf_monitor_normalize_interval(interval_index);
+    m->roi_side = 2; /* unselected */
+    m->loss_pct = 0;
+    m->rising_count = 0;
     m->reference = 0;
     m->reference_mean = 0;
     m->score = 0;
@@ -2706,6 +2724,7 @@ static inline void smoothaf_monitor_set_reference(
     int state, int reason, uint32_t now)
 {
     m->metric = s->metric;
+    m->rising_count = 0;
     m->reference = s->score;
     m->reference_mean = s->mean;
     m->smoothed = s->score;
@@ -2730,6 +2749,7 @@ static inline void smoothaf_monitor_qualify_reference(
     struct smoothaf_monitor *m, int score, int mean, int metric, uint32_t now)
 {
     m->metric = metric;
+    m->rising_count = 0;
     m->reference = score;
     m->reference_mean = mean;
     m->smoothed = score;
@@ -2754,7 +2774,9 @@ static inline void smoothaf_monitor_tracking_update(
     /* Two unproductive bidirectional sweeps are enough. Keep observing
      * the ROI without driving until contrast changes consistently. */
     if (post_move && !af->armed && af->fast_tracking && af->auto_probe_enabled &&
-        af->neutral_limit_streak >= 2 && af->episode_result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT &&
+        af->neutral_limit_streak >= 2 &&
+        (af->episode_result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT ||
+         af->episode_result == SMOOTHAF_VLOG_AF_RESULT_BEST_NOT_RECOVERED) &&
         af->best <= af->initial_score + smoothaf_deadband(af->initial_score) &&
         af->current_position == 0 && s->valid && s->confident)
     {
@@ -2782,8 +2804,6 @@ static inline void smoothaf_monitor_tracking_update(
         m->scene_change_count = 0;
     }
     if (post_move || af->armed || !af->continuous_armed || af->safety_paused ||
-        (af->algorithm != SMOOTHAF_ALGORITHM_ADAPTIVE_HC &&
-         !smoothaf_vlog_af_adaptive_stages_active(af)) ||
         !s->valid || !s->confident ||
         (m->state != SMOOTHAF_MONITOR_STABLE &&
          !(m->state == SMOOTHAF_MONITOR_UNCERTAIN && m->confidence &&
@@ -2793,8 +2813,8 @@ static inline void smoothaf_monitor_tracking_update(
         return;
     }
     if (m->reference_state == SMOOTHAF_MONITOR_REF_VALID &&
-        s->score * 100 < m->reference * 85 &&
-        m->smoothed * 100 < m->reference * 85)
+        s->score * 100 < m->reference * (m->loss_pct ? 100 - m->loss_pct : 85) &&
+        m->smoothed * 100 < m->reference * (m->loss_pct ? 100 - m->loss_pct : 85))
     {
         if (++m->tracking_drop_count >= 4)
         {
@@ -2887,6 +2907,7 @@ static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
             m->lighting_count++;
             if (m->lighting_count >= SMOOTHAF_MONITOR_REF_RECALIBRATE_SAMPLES)
             {
+                m->rising_count = 0;
                 m->reference = s->score;
                 m->reference_mean = s->mean;
                 m->smoothed = s->score;
@@ -2979,8 +3000,8 @@ static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
     }
 
     m->smoothed = (m->smoothed * 3 + s->score) / 4;
-    if (m->smoothed * SMOOTHAF_MONITOR_BLUR_DEN <
-        m->reference * SMOOTHAF_MONITOR_BLUR_ENTER_NUM)
+    if (m->smoothed * 100 <
+        m->reference * (m->loss_pct > 25 ? 100 - m->loss_pct : 75))
     {
         m->blur_bad_count++;
         m->recovery_count = 0;
@@ -2990,8 +3011,8 @@ static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
             smoothaf_monitor_transition(m, SMOOTHAF_MONITOR_POSSIBLE_BLUR);
         }
     }
-    else if (m->smoothed * SMOOTHAF_MONITOR_BLUR_DEN >=
-             m->reference * SMOOTHAF_MONITOR_BLUR_EXIT_NUM / 2)
+    else if (m->smoothed * 200 >=
+             m->reference * (200 - (m->loss_pct > 25 ? m->loss_pct : 25)))
     {
         m->recovery_count++;
         m->blur_bad_count = 0;
@@ -3015,9 +3036,19 @@ static inline void smoothaf_monitor_accept(struct smoothaf_monitor *m,
     if (!m->possible_blur && m->state == SMOOTHAF_MONITOR_STABLE &&
         s->score >= m->reference)
     {
-        int delta = (s->score - m->reference) / 16;
-        if (delta > 0) m->reference += delta;
+        /* Reject isolated increases and ordinary HOLD noise. */
+        if (!m->loss_pct || s->score > m->reference + m->reference / 20)
+        {
+            if (m->rising_count < 4) m->rising_count++;
+            if (!m->loss_pct || m->rising_count >= 4)
+            {
+                int delta = ((m->loss_pct ? m->smoothed : s->score) - m->reference) / 16;
+                if (delta > 0) m->reference += delta;
+            }
+        }
+        else m->rising_count = 0;
     }
+    else m->rising_count = 0;
     smoothaf_monitor_schedule_after(m, now);
 }
 

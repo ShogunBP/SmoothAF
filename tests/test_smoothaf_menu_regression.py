@@ -48,8 +48,8 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_adaptive_stages_pending_flag' in source
     assert source.count('CONFIG_INT(') == source.count('MODULE_CONFIG(')
     assert 'static CONFIG_INT("smoothaf.overlay_enabled", smoothaf_overlay_enabled, 0);' in source
-    assert source.count('CONFIG_INT(') == 30
-    assert source.count('MODULE_CONFIG(') == 30
+    assert source.count('CONFIG_INT(') == 39
+    assert source.count('MODULE_CONFIG(') == 39
     assert 'smoothaf_overlay_enabled = smoothaf_overlay_enabled ? 1 : 0;' in source
     assert 'smoothaf_overlay_deinitializing = 1;' in source
 
@@ -70,6 +70,12 @@ def test_menu_shape_and_lifecycle():
                  '"Current Block"', '"Last EP Reason"'):
         assert name in classic
 
+    for prefix, group in (("smart", smart), ("classic", classic)):
+        for suffix in ("peak", "loss"):
+            assert f".priv = &smoothaf_{prefix}_{suffix}" in group
+    assert '"Smart Preset"' in smart and '&smoothaf_smart_far' in smart
+    assert '&smoothaf_far_focus_recovery' in classic
+    assert 'CONFIG_INT("smoothaf.logger_enabled", smoothaf_logger_enabled, 1)' in source
     timing = menu.split('{ .name = "Timing"', 1)[1].split('    { .name = "Focus Tests"', 1)[0]
     for name in ('"Monitor Interval"', '"Configured Interval"', '"Post-Move Settle"',
                  '"Actual Interval"', '"Processing Duration"', '"Average Duration"',
