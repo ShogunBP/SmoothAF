@@ -429,7 +429,18 @@ function Publish-GitHubVersion([string]$VersionTag, [string]$VersionDir) {
     $metaPath = Join-Path $VersionDir 'ARTIFACT_METADATA.md'
     $module = Join-Path $VersionDir 'smoothaf.mo'
     $manifest = Join-Path $VersionDir 'SHA256.txt'
+    foreach ($file in @($metaPath, $module, $manifest)) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Arquivo ausente: $file" }
+    }
     $meta = Get-Content -LiteralPath $metaPath -Raw
+    if ($meta -match '(?i)(?:^|\b)-?dirty\b') { throw 'Build dirty nao pode ser publicado como versao final.' }
+    $shaText = Get-Content -LiteralPath $manifest -Raw
+    if ($shaText -notmatch '([0-9a-fA-F]{64})') { throw 'Manifesto SHA256 invalido.' }
+    $expectedSha = $Matches[1].ToLowerInvariant()
+    if ((Get-FileSha256 $module) -ne $expectedSha) { throw 'O SHA256 do modulo nao corresponde ao manifesto.' }
+    if ($meta -notmatch '(?i)SHA-256\s*[:|]\s*`?([0-9a-f]{64})' -or $Matches[1].ToLowerInvariant() -ne $expectedSha) {
+        throw 'O SHA256 dos metadados nao corresponde ao modulo.'
+    }
     if ($meta -notmatch '(?m)^-\s*Commit:\s*([0-9a-fA-F]{7,40})\s*$') {
         throw 'O commit de origem nao foi encontrado nos metadados.'
     }
@@ -450,6 +461,74 @@ function Publish-GitHubVersion([string]$VersionTag, [string]$VersionDir) {
     & gh release create $VersionTag $module $manifest $metaPath --repo $repo --target $fullCommit --title "SmoothAF $VersionTag" --notes $notes
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar. Verifique no GitHub se a release foi criada parcialmente antes de tentar novamente.' }
     Write-Host "Release $VersionTag publicada em $repo." -ForegroundColor Green
+}
+
+function Show-GitHubVersions([string]$ArtifactsRoot) {
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        Write-Warning 'Instale o GitHub CLI (gh) e execute gh auth login.'
+        return
+    }
+    $root = Join-Path $ArtifactsRoot 'versions'
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) {
+        Write-Host 'Nenhuma pasta artifacts/versions encontrada.'
+        return
+    }
+    $versions = @(Get-ChildItem -LiteralPath $root -Directory | Where-Object { $_.Name -match '^v[1-9][0-9]*\.0$' } | Sort-Object { [int]($_.Name.Substring(1).Split('.')[0]) })
+    if ($versions.Count -eq 0) { Write-Host 'Nenhuma versao final local encontrada.'; return }
+    $repo = (& gh repo view --json nameWithOwner --jq .nameWithOwner 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $repo -notmatch '^[^/\s]+/[^/\s]+$') {
+        Write-Warning "Nao foi possivel identificar o repositorio: $repo"
+        return
+    }
+    # A failed query is unknown, never evidence that a release is missing.
+    $releaseLines = @(& gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | [.tag_name, (.draft|tostring), (.prerelease|tostring)] | @tsv' 2>&1)
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Nao foi possivel consultar as releases do GitHub: $releaseLines"; return }
+    $releaseStatus = @{}
+    foreach ($line in $releaseLines) {
+        $parts = "$line" -split "`t"
+        if ($parts.Count -ge 3) {
+            $releaseStatus[$parts[0]] = if ($parts[1] -eq 'true') { 'RASCUNHO' } elseif ($parts[2] -eq 'true') { 'PRE-RELEASE' } else { 'PUBLICADO' }
+        }
+    }
+    Write-Host "`nVersoes locais em $root - GitHub $repo"
+    Write-Host 'Git indica se os tres arquivos estao rastreados no repositorio local.'
+    $items = @()
+    foreach ($dir in $versions) {
+        $tracked = $true
+        foreach ($name in @('smoothaf.mo', 'SHA256.txt', 'ARTIFACT_METADATA.md')) {
+            $file = Join-Path $dir.FullName $name
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { $tracked = $false; continue }
+            $trackedLines = @(& git -C $ProjectRoot ls-files -- "$file" 2>$null)
+            if ($LASTEXITCODE -ne 0 -or $trackedLines.Count -eq 0) { $tracked = $false }
+        }
+        $status = if ($releaseStatus.ContainsKey($dir.Name)) { $releaseStatus[$dir.Name] } else { 'NAO PUBLICADO' }
+        $items += [PSCustomObject]@{ Tag = $dir.Name; Path = $dir.FullName; Status = $status; Tracked = $tracked }
+        $gitState = if ($tracked) { 'rastreado' } else { 'nao rastreado/incompleto' }
+        Write-Host ("  [{0}] {1} | Git local: {2} | GitHub: {3}" -f $items.Count, $dir.Name, $gitState, $status)
+    }
+    Write-Host '  [T] Publicar todas as nao publicadas'
+    Write-Host '  [0] Voltar'
+    $choice = (Read-Host 'Escolha uma versao, T ou 0').Trim()
+    if ($choice -eq '0' -or [string]::IsNullOrWhiteSpace($choice)) { return }
+    $selected = @()
+    if ($choice -match '^(?i:t|todos|todas)$') {
+        $selected = @($items | Where-Object { $_.Status -eq 'NAO PUBLICADO' })
+    } else {
+        $number = 0
+        if (-not [int]::TryParse($choice, [ref]$number) -or $number -lt 1 -or $number -gt $items.Count) {
+            Write-Warning 'Selecao invalida.'; return
+        }
+        $item = $items[$number - 1]
+        if ($item.Status -ne 'NAO PUBLICADO') { Write-Warning "A versao $($item.Tag) ja possui release ($($item.Status))."; return }
+        $selected = @($item)
+    }
+    if ($selected.Count -eq 0) { Write-Host 'Nenhuma versao pendente para publicar.'; return }
+    $names = ($selected | ForEach-Object { $_.Tag }) -join ', '
+    if ((Read-Host "Publicar $names em $repo? [s/N]").Trim() -notmatch '^(?i:s|sim|y|yes)$') { return }
+    foreach ($item in $selected) {
+        try { Publish-GitHubVersion -VersionTag $item.Tag -VersionDir $item.Path }
+        catch { Write-Warning "Falha em $($item.Tag): $_" }
+    }
 }
 
 function Publish-ArmVerifyArtifact([string]$SourceModule, [string]$BuildId, [string]$Commit) {
@@ -519,6 +598,7 @@ if (-not $hasExplicitAction -and -not $NonInteractive) {
     Write-Host '  [3] Rodar apenas Testes (-TestOnly)'
     Write-Host "  [4] Promover um Release para Versão Final   -> v$nextMajor.0"
     Write-Host '  [5] Validar pasta artifacts/ (validate_artifacts.py)'
+    Write-Host '  [6] Verificar e publicar versoes no GitHub'
     Write-Host '  [0] Sair'
     Write-Host '============================================================' -ForegroundColor Cyan
     $menuRaw = Read-Host 'Escolha uma opção [1]'
@@ -535,6 +615,7 @@ if (-not $hasExplicitAction -and -not $NonInteractive) {
         '3' { $TestOnly = $true }
         '4' { $PromoteVersion = $true }
         '5' { $ValidateOnly = $true }
+        '6' { Show-GitHubVersions -ArtifactsRoot $OutputRoot; exit 0 }
         '0' { Write-Host 'Saindo.'; exit 0 }
         'q' { Write-Host 'Saindo.'; exit 0 }
         default { throw "Opção inválida: '$menuChoice'." }
