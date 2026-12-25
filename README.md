@@ -140,3 +140,20 @@ Useful references:
 - [Magic Lantern](https://www.magiclantern.fm/)
 - [Magic Lantern source repository](https://github.com/reticulatedpines/magiclantern_simplified)
 - [SmoothAF issue tracker](https://github.com/ShogunBP/SmoothAF/issues)
+
+### Simulador de menu
+
+As novas releases incluem `smoothaf-menu.html`, gerado a partir do menu em
+`src/smoothaf.c`. Abra o arquivo no navegador para navegar pelo menu e simular
+os overlays. Valores iniciais, presets e estados são aproximados: o HTML não
+controla a câmera nem mostra dados reais. Para gerar manualmente:
+
+```sh
+python -B tools/generate_menu.py caminho/para/smoothaf-menu.html
+```
+
+Ao promover uma release, o HTML daquela release é copiado sem regeneração.
+Releases anteriores sem HTML podem ser promovidas normalmente, com aviso.
+O simulador é incluído como anexo ao publicar uma versão no GitHub quando
+estiver presente. Se a estrutura ou os limites no código mudarem, o gerador
+pode exigir atualização e o build interromperá a geração da release.

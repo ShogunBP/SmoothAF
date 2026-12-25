@@ -150,6 +150,14 @@ function Publish-SequentialRelease(
     if (-not (Test-Path -LiteralPath $sourceFullPath -PathType Leaf)) {
         throw "Build output not found: $SourceModule"
     }
+    $menuTemp = [IO.Path]::GetTempFileName()
+    try {
+        & python -B (Join-Path $ProjectRoot 'tools\generate_menu.py') $menuTemp
+        if ($LASTEXITCODE -ne 0) { throw 'Falha ao gerar simulador do menu.' }
+        $menuHtml = [IO.File]::ReadAllBytes($menuTemp)
+    } finally {
+        Remove-Item -LiteralPath $menuTemp -Force -ErrorAction SilentlyContinue
+    }
     $sourceBytes = [IO.File]::ReadAllBytes($sourceFullPath)
     $sourceSha = Get-FileSha256 $sourceFullPath
     $sourceSize = $sourceBytes.Length
@@ -160,6 +168,7 @@ function Publish-SequentialRelease(
         throw "Refusing to overwrite existing release directory: $releaseDir"
     }
     New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $releaseDir 'smoothaf-menu.html'), $menuHtml)
     $destModule = Join-Path $releaseDir 'smoothaf.mo'
     Copy-Item -LiteralPath $sourceFullPath -Destination $destModule
     $publishedSha = Get-FileSha256 $destModule
@@ -402,6 +411,12 @@ function Invoke-PromoteVersion(
     $sourceSize = (Get-Item -LiteralPath $sourceModule).Length
 
     New-Item -ItemType Directory -Path $versionDir -Force | Out-Null
+    $sourceMenu = Join-Path $sourceDir 'smoothaf-menu.html'
+    if (Test-Path -LiteralPath $sourceMenu -PathType Leaf) {
+        Copy-Item -LiteralPath $sourceMenu -Destination (Join-Path $versionDir 'smoothaf-menu.html')
+    } else {
+        Write-Warning "Release antiga sem simulador: $sourceTag"
+    }
     $destModule = Join-Path $versionDir 'smoothaf.mo'
     Copy-Item -LiteralPath $sourceModule -Destination $destModule
     $destSha = Get-FileSha256 $destModule
@@ -458,7 +473,10 @@ function Publish-GitHubVersion([string]$VersionTag, [string]$VersionDir) {
     if ($LASTEXITCODE -ne 0) { throw "Nao foi possivel verificar a tag remota. $existingTag" }
     if ($existingTag) { throw "A tag $VersionTag ja existe no remoto. Nenhuma release foi criada." }
     $notes = "SmoothAF $VersionTag. Compilacao a partir do commit $fullCommit. Consulte ARTIFACT_METADATA.md e SHA256.txt para detalhes."
-    & gh release create $VersionTag $module $manifest $metaPath --repo $repo --target $fullCommit --title "SmoothAF $VersionTag" --notes $notes
+    $releaseAssets = @($module, $manifest, $metaPath)
+    $menuPath = Join-Path $VersionDir 'smoothaf-menu.html'
+    if (Test-Path -LiteralPath $menuPath -PathType Leaf) { $releaseAssets += $menuPath }
+    & gh release create $VersionTag @releaseAssets --repo $repo --target $fullCommit --title "SmoothAF $VersionTag" --notes $notes
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar. Verifique no GitHub se a release foi criada parcialmente antes de tentar novamente.' }
     Write-Host "Release $VersionTag publicada em $repo." -ForegroundColor Green
 }
