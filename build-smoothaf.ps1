@@ -577,7 +577,7 @@ function Show-GitHubVersions([string]$ArtifactsRoot) {
     }
     if ($selected.Count -eq 0) { Write-Host 'Nenhuma versao pendente para publicar.'; return }
     $names = ($selected | ForEach-Object { $_.Tag }) -join ', '
-    if ((Read-Host "Publicar $names em $repo? [s/N]").Trim() -notmatch '^(?i:s|sim|y|yes)$') { return }
+    if ((Read-Host "Publicar $names em ${repo}? [s/N]").Trim() -notmatch '^(?i:s|sim|y|yes)$') { return }
     foreach ($item in $selected) {
         try { Publish-GitHubVersion -VersionTag $item.Tag -VersionDir $item.Path }
         catch { Write-Warning "Falha em $($item.Tag): $($_.Exception.Message)" }
