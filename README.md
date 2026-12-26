@@ -167,3 +167,10 @@ antes de compartilha-lo, pois pode conter caminhos locais e dados do repositorio
 Erros de comandos do GitHub indicam a etapa, codigo de saida e mensagem do CLI.
 No menu interativo, a tela aguarda Enter apos consultar/publicar versoes ou
 apresentar um erro. Em modo nao interativo, erros retornam codigo de saida 1.
+
+O menu interativo possui a opção **[7] Gerar simulador HTML do menu**. Ela
+não compila o módulo e grava uma nova prévia em `artifacts/reports/menu-preview/`,
+com commit, indicador dirty quando aplicável, data e identificador no nome.
+As releases novas geram sua própria cópia em `artifacts/releases/<tag>/smoothaf-menu.html`;
+a promoção a copia para `artifacts/versions/<tag>/smoothaf-menu.html`.
+Releases antigas sem esse arquivo não recebem uma cópia retroativa.

@@ -652,6 +652,7 @@ if (-not $hasExplicitAction -and -not $NonInteractive) {
     Write-Host "  [4] Promover um Release para Versão Final   -> v$nextMajor.0"
     Write-Host '  [5] Validar pasta artifacts/ (validate_artifacts.py)'
     Write-Host '  [6] Verificar e publicar versoes no GitHub'
+    Write-Host '  [7] Gerar simulador HTML do menu (sem compilar)'
     Write-Host '  [0] Sair'
     Write-Host '============================================================' -ForegroundColor Cyan
     $menuRaw = Read-Host 'Escolha uma opção [1]'
@@ -669,6 +670,20 @@ if (-not $hasExplicitAction -and -not $NonInteractive) {
         '4' { $PromoteVersion = $true }
         '5' { $ValidateOnly = $true }
         '6' { Show-GitHubVersions -ArtifactsRoot $OutputRoot; if (-not [Console]::IsInputRedirected) { [void](Read-Host 'Pressione Enter para fechar') }; exit 0 }
+        '7' {
+            Require-Command 'python'
+            $menuDir = Join-Path $OutputRoot 'reports\menu-preview'
+            New-Item -ItemType Directory -Path $menuDir -Force | Out-Null
+            $menuName = 'smoothaf-menu-{0}{1}-{2}-{3}.html' -f $ShortCommit, $BuildSuffix, (Get-Date -Format 'yyyyMMdd-HHmmss'), ([guid]::NewGuid().ToString('N').Substring(0, 8))
+            $menuPath = Join-Path $menuDir $menuName
+            & python -B (Join-Path $ProjectRoot 'tools\generate_menu.py') $menuPath
+            if ($LASTEXITCODE -ne 0) { throw "Falha ao gerar HTML do menu (codigo $LASTEXITCODE)." }
+            Invoke-ArtifactsValidation $OutputRoot
+            Write-Host "Simulador HTML criado: $menuPath" -ForegroundColor Green
+            Write-Host "Fonte: $ShortCommit$BuildSuffix. Abra o arquivo no navegador."
+            if (-not [Console]::IsInputRedirected) { [void](Read-Host 'Pressione Enter para fechar') }
+            exit 0
+        }
         '0' { Write-Host 'Saindo.'; exit 0 }
         'q' { Write-Host 'Saindo.'; exit 0 }
         default { throw "Opção inválida: '$menuChoice'." }
