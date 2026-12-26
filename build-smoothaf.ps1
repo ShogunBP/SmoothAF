@@ -136,6 +136,26 @@ function Get-CurrentMajorVersion([string]$ArtifactsRoot = $OutputRoot) {
     return [int]$raw
 }
 
+function Copy-SmoothAFSources([string]$Destination, [string]$LegacyStage) {
+    $sourceFiles = @(
+        'smoothaf.c', 'smoothaf_core.h', 'smoothaf_algorithm.h', 'smoothaf_controller.h', 'smoothaf_direction.h',
+        'smoothaf_recovery.h', 'smoothaf_af_lifecycle.h', 'smoothaf_build_id.h', 'smoothaf_logger.h', 'smoothaf_logger.c',
+        'smoothaf_observability.h', 'smoothaf_observability.c', 'smoothaf_logger_fio.h',
+        'smoothaf_logger_fio.c', 'smoothaf_menu_toggle.h', 'smoothaf_task_lifecycle.h',
+        'smoothaf_d1.h', 'smoothaf_stage.h', 'smoothaf_measurement.h', 'smoothaf_measure_task.h',
+        'smoothaf_start_af_presentation.h', 'smoothaf_overlay.h', 'smoothaf_presets.h',
+        'smoothaf_diagnostics.h', 'smoothaf_monitor.h', 'smoothaf_episode.h', 'smoothaf_authorization.h'
+    )
+    foreach ($sourceFile in $sourceFiles) {
+        $source = Join-Path $ProjectRoot "src\$sourceFile"
+        Copy-Item -LiteralPath $source -Destination $Destination -Force -ErrorAction Stop
+    }
+    Copy-Item (Join-Path $ProjectRoot 'integration\Makefile') $Destination -Force
+    Copy-Item (Join-Path $ProjectRoot 'integration\README.rst') $Destination -Force
+    Copy-Item (Join-Path $ProjectRoot 'docker\generate-strings.py') $Destination -Force
+    Copy-Item (Join-Path $ProjectRoot 'docker\checkdep_py3.py') (Join-Path $LegacyStage 'modules') -Force
+}
+
 function Get-NextReleaseTag([string]$ArtifactsRoot, [int]$Major) {
     $releasesRoot = Join-Path $ArtifactsRoot 'releases'
     $maxSeq = 0
@@ -748,22 +768,7 @@ if ($ArmVerify) {
         Copy-Item -LiteralPath $LegacyRoot -Destination $legacyStage -Recurse -Force
         $integration = Join-Path $legacyStage 'modules\smoothaf'
         New-Item -ItemType Directory -Path $integration -Force | Out-Null
-        $sourceFiles = @(
-            'smoothaf.c', 'smoothaf_core.h', 'smoothaf_algorithm.h', 'smoothaf_controller.h', 'smoothaf_direction.h',
-            'smoothaf_recovery.h', 'smoothaf_af_lifecycle.h', 'smoothaf_build_id.h', 'smoothaf_logger.h', 'smoothaf_logger.c',
-            'smoothaf_observability.h', 'smoothaf_observability.c', 'smoothaf_logger_fio.h',
-            'smoothaf_logger_fio.c', 'smoothaf_menu_toggle.h', 'smoothaf_task_lifecycle.h',
-            'smoothaf_d1.h', 'smoothaf_stage.h', 'smoothaf_measurement.h', 'smoothaf_measure_task.h',
-            'smoothaf_start_af_presentation.h', 'smoothaf_overlay.h', 'smoothaf_presets.h',
-            'smoothaf_diagnostics.h', 'smoothaf_monitor.h', 'smoothaf_episode.h', 'smoothaf_authorization.h'
-        )
-        foreach ($sourceFile in $sourceFiles) {
-            Copy-Item (Join-Path $ProjectRoot ("src\$sourceFile")) $integration -Force
-        }
-        Copy-Item (Join-Path $ProjectRoot 'integration\Makefile') $integration -Force
-        Copy-Item (Join-Path $ProjectRoot 'integration\README.rst') $integration -Force
-        Copy-Item (Join-Path $ProjectRoot 'docker\generate-strings.py') $integration -Force
-        Copy-Item (Join-Path $ProjectRoot 'docker\checkdep_py3.py') (Join-Path $legacyStage 'modules') -Force
+        Copy-SmoothAFSources -Destination $integration -LegacyStage $legacyStage
         $buildId = "${ShortCommit}${BuildSuffix}-600D.102-obs-on"
         Set-Content -LiteralPath (Join-Path $integration 'smoothaf_build_id.h') -Value @(
             '#ifndef SMOOTHAF_BUILD_ID_H', '#define SMOOTHAF_BUILD_ID_H',
@@ -819,41 +824,10 @@ try {
 
     $integration = Join-Path $legacyStage 'modules\smoothaf'
     New-Item -ItemType Directory -Path $integration -Force | Out-Null
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf.c') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_core.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_algorithm.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_controller.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_direction.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_recovery.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_af_lifecycle.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_build_id.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_logger.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_logger.c') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_observability.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_observability.c') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_logger_fio.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_logger_fio.c') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_menu_toggle.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_task_lifecycle.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_d1.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_stage.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_measurement.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_measure_task.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_authorization.h') $integration -Force
+    Copy-SmoothAFSources -Destination $integration -LegacyStage $legacyStage
     $commit = $ShortCommit
     $buildId = "${commit}${BuildSuffix}-600D.102"
     Set-Content -LiteralPath (Join-Path $integration 'smoothaf_build_id.h') -Value @("#ifndef SMOOTHAF_BUILD_ID_H", "#define SMOOTHAF_BUILD_ID_H", "#define SMOOTHAF_BUILD_ID `"$buildId`"", "#define SMOOTHAF_BUILD_CONFIG `"600D.102`"", "static inline const char *smoothaf_build_id_value(void)", "{", "    return SMOOTHAF_BUILD_ID;", "}", "#endif") -Encoding ascii
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_start_af_presentation.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_overlay.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_diagnostics.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_monitor.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_episode.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'src\smoothaf_authorization.h') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'integration\Makefile') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'integration\README.rst') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'docker\generate-strings.py') $integration -Force
-    Copy-Item (Join-Path $ProjectRoot 'docker\checkdep_py3.py') (Join-Path $legacyStage 'modules') -Force
-
     $symbolTarget = Join-Path $legacyStage 'platform\600D.102\magiclantern.sym'
     $symbolDir = Split-Path -Parent $symbolTarget
     if (-not (Test-Path -LiteralPath $symbolDir -PathType Container)) { throw "Legacy symbol directory not found: $symbolDir" }
