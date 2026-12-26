@@ -61,6 +61,11 @@ def analyze(paths):
                         warnings.append(f"{where} início sem sessão ou episódio anterior aberto")
                     starts += 1
                     episode, baseline, commands = eid, data[1], []
+                elif event == "PRESET":
+                    print(f"  Preset {label(('Vlog', 'Subject', 'Movement', 'Static'), data[0])} / "
+                          f"{label(('Stable', 'Balanced', 'Fast'), data[1])} / "
+                          f"{label(('Normal', 'Low Light'), data[2])}  pico {data[3]}% HOLD {data[4]}% "
+                          f"travel {data[5] >> 16} budget {data[5] & 65535}")
                 elif event == "AF_CONFIG":
                     controller = "Smart AF" if data[1] else label(
                         ("Current Vlog", "Legacy HC", "Adaptive HC", "Normal AF"), data[0])

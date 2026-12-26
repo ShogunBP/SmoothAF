@@ -25,7 +25,7 @@ production = "".join(map(function, [
     "smoothaf_vlog_adapter_prepare_score", "smoothaf_vlog_controller_rollback_move",
     "smoothaf_vlog_controller_rollback_recovery", "smoothaf_episode_cancel_requested",
     "smoothaf_episode_result_map", "smoothaf_episode_summary_publish",
-    "smoothaf_episode_begin", "smoothaf_persist_session_start", "smoothaf_persist_session_end",
+    "smoothaf_episode_begin", "smoothaf_log_preset", "smoothaf_persist_session_start", "smoothaf_persist_session_end",
     "smoothaf_episode_cancel_observe_and_publish", "smoothaf_episode_stop", "smoothaf_episode_cancel",
     "smoothaf_vlog_af_fail", "smoothaf_persist_logger_record_fio_errors",
     "smoothaf_persist_logger_sync_config", "smoothaf_export_busy", "smoothaf_fio_tick",
@@ -39,9 +39,12 @@ save_menu = "static MENU_SELECT_FUNC(smoothaf_save_log_select)"
 production += "static void save_log(void)" + source.split(save_menu, 1)[1].split("\n}", 1)[0] + "\n}\n"
 production = re.search(r"enum smoothaf_save_state \{.*?\};", source, re.S).group() + "\n" + production
 preset = "static MENU_SELECT_FUNC(smoothaf_tracking_preset_select)"
-production += "static void load_preset(void)" + source.split(preset, 1)[1].split("\n}", 1)[0] + "\n}\n"
+production += "static void load_preset_args(void *priv, int delta)" + source.split(preset, 1)[1].split("\n}", 1)[0] + "\n}\n"
 start_menu = "static MENU_SELECT_FUNC(smoothaf_start_af_select)"
 production += "static void start_af(void *priv, int delta)" + source.split(start_menu, 1)[1].split("\n}", 1)[0] + "\n}\n"
+production += "static void load_preset(void) { load_preset_args(0,0); }\n"
+press_menu = "static MENU_SELECT_FUNC(smoothaf_monitor_press)"
+production += "static void monitor_press(void *priv, int delta)" + source.split(press_menu,1)[1].split("\n} ",1)[0].split("\n}",1)[0].replace("smoothaf_start_af_select(","start_af(") + "\n}\n"
 globals_c = "\n".join(line for line in source.splitlines()
                       if re.match(r"^static (?:volatile )?(?:int|uint32_t) smoothaf_\w+", line)
                       and line.split()[3 if 'volatile' in line else 2].rstrip(';') in production
@@ -53,6 +56,10 @@ stubs = r"""
 #include <stdlib.h>
 #include <stdio.h>
 #include "smoothaf_episode.h"
+#include "smoothaf_presets.h"
+static int smoothaf_edge_assist;
+static int smoothaf_scenario, smoothaf_profile=1, smoothaf_lighting, smoothaf_profile_initialized, smoothaf_fio_preference;
+static void menu_numeric_toggle(int *p, int delta, int min, int max) { *p += delta; if (*p>max) *p=min; if (*p<min) *p=max; }
 #include "smoothaf_authorization.h"
 static struct smoothaf_authorization smoothaf_authorization;
 static int smoothaf_vlog_af_mode, smoothaf_operation_mode, smoothaf_post_move_settle;
@@ -156,7 +163,7 @@ static void smoothaf_enable_select(void *priv,int delta)
 static void smoothaf_monitor_toggle_select(void *priv,int delta)
 {
     (void)priv; (void)delta;
-    assert(!smoothaf_monitor.enabled);
+    if (smoothaf_monitor.enabled) { smoothaf_monitor.enabled = smoothaf_monitor_task_requested = 0; return; }
     smoothaf_monitor.enabled = smoothaf_monitor_task_requested = 1;
     smoothaf_start_task(SMOOTHAF_TASK_MONITOR,0);
 }
@@ -215,38 +222,53 @@ int main(void)
     smoothaf_tracking_preset_apply();
     assert(smoothaf_adaptive_stages_active && smoothaf_smart_far && smoothaf_smart_peak == 5);
     assert(smoothaf_classic_peak == 8 && smoothaf_adaptive_budget == 8);
+    load_preset_args(&smoothaf_scenario, 2);
+    load_preset_args(&smoothaf_profile, 1);
+    load_preset_args(&smoothaf_lighting, 1);
+    assert(smoothaf_scenario == 2 && smoothaf_profile == 2 && smoothaf_lighting == 1);
+    assert(smoothaf_extreme_step == 5 && smoothaf_adaptive_budget == 10);
+    assert(smoothaf_smart_peak == 4 && smoothaf_smart_loss == 13);
+    assert(smoothaf_vlog_metric == SMOOTHAF_METRIC_SAD && smoothaf_edge_assist);
+    assert(!smoothaf_enabled && !starts && !moves);
+    smoothaf_scenario = 0; smoothaf_profile = 1; smoothaf_lighting = 0;
+    load_preset();
     load_preset();
     assert(!smoothaf_enabled && !smoothaf_movie_active_experimental && !starts);
     assert(smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS);
-    assert(smoothaf_vlog_algorithm == SMOOTHAF_ALGORITHM_ADAPTIVE_HC);
+    assert(smoothaf_vlog_algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG);
     assert(smoothaf_monitor_interval == SMOOTHAF_MONITOR_INTERVAL_50);
-    assert(smoothaf_vlog_episode_limit == 6 && smoothaf_vlog_step == 3);
+    assert(smoothaf_adaptive_budget == 8 && smoothaf_medium_step == 3);
     assert(smoothaf_vlog_direction == SMOOTHAF_VLOG_DIRECTION_AUTO);
     /* Applying a preset with Enable ON is legal and does not arm a lens. */
     smoothaf_enabled = 1;
-    smoothaf_vlog_step = 2;
+    smoothaf_medium_step = 2;
     load_preset();
-    assert(smoothaf_enabled && smoothaf_vlog_step == 3 && !starts);
+    assert(smoothaf_enabled && smoothaf_medium_step == 3 && !starts);
     /* An active monitor owns the changes, including a pending lens result. */
     smoothaf_monitor.enabled = smoothaf_monitor_task_requested = smoothaf_task_running = 1;
-    smoothaf_vlog_step = 2;
+    smoothaf_medium_step = 2;
     smoothaf_vlog_af.awaiting_result = 1;
     smoothaf_vlog_af.settle_until_ms = 50;
     load_preset();
-    assert(smoothaf_tracking_preset_pending && smoothaf_vlog_step == 2);
+    assert(smoothaf_tracking_preset_pending && smoothaf_medium_step == 2);
     assert(smoothaf_apply_pending_configuration() && smoothaf_tracking_preset_pending);
     smoothaf_vlog_af.awaiting_result = 0;
     assert(!smoothaf_apply_pending_configuration());
-    assert(!smoothaf_tracking_preset_pending && smoothaf_vlog_step == 3);
+    assert(!smoothaf_tracking_preset_pending && smoothaf_medium_step == 3);
     assert(smoothaf_monitor.enabled && smoothaf_enabled && !starts && !moves);
     smoothaf_monitor.enabled = smoothaf_monitor_task_requested = smoothaf_task_running = 0;
     smoothaf_start_af_pending = 0;
     /* Explicit Start AF boots both switches from OFF, without moving yet. */
     smoothaf_enabled = 0;
     smoothaf_task_exited = 1;
-    start_af(0,0);
+    monitor_press(0,0);
+    assert(!smoothaf_enabled && smoothaf_monitor.enabled && !smoothaf_start_af_pending && !moves);
+    monitor_press(0,0);
     assert(smoothaf_enabled && smoothaf_monitor.enabled && smoothaf_monitor_task_requested);
     assert(smoothaf_start_af_pending && starts == 1 && !moves);
+    monitor_press(0,0);
+    assert(!smoothaf_monitor.enabled);
+    smoothaf_monitor.enabled = smoothaf_monitor_task_requested = 1;
     /* Preset in a running continuous HOLD resumes only existing consent. */
     smoothaf_start_af_pending = 0;
     smoothaf_vlog_af_arm_continuous(&smoothaf_vlog_af,1,100);
@@ -266,6 +288,9 @@ int main(void)
     smoothaf_monitor.enabled = smoothaf_monitor_task_requested = smoothaf_task_running = 0;
     smoothaf_start_af_pending = 0;
     starts = 0;
+    smoothaf_vlog_algorithm = SMOOTHAF_ALGORITHM_ADAPTIVE_HC;
+    smoothaf_adaptive_stages = 0;
+    smoothaf_vlog_algorithm_apply_at_episode_boundary();
     recording = smoothaf_enabled = 1;
     smoothaf_movie_recording_transition(SMOOTHAF_MOVIE_RECORDING_H264, 0);
     assert(!starts && !smoothaf_movie_automatic_session);
@@ -287,6 +312,23 @@ int main(void)
         smoothaf_vlog_af_stop(&smoothaf_vlog_af);
         smoothaf_authorization_end_episode(&smoothaf_authorization);
     }
+    /* REC owns only the AF when there was already a passive monitor. */
+    smoothaf_vlog_af_init(&smoothaf_vlog_af);
+    smoothaf_authorization_init(&smoothaf_authorization);
+    smoothaf_monitor.enabled = smoothaf_monitor_task_requested = smoothaf_task_running = 1;
+    smoothaf_task_stop_requested = smoothaf_start_af_pending = smoothaf_cancel = 0;
+    recording = smoothaf_enabled = 1;
+    unsigned before_rec = starts;
+    smoothaf_movie_start_automatic();
+    assert(smoothaf_movie_automatic_session == 2 && smoothaf_start_af_pending);
+    assert(starts == before_rec && smoothaf_monitor.enabled);
+    smoothaf_movie_stop_automatic();
+    assert(!smoothaf_start_af_pending && smoothaf_rec_disarm_pending);
+    assert(smoothaf_monitor.enabled && !smoothaf_task_stop_requested && smoothaf_episode_cancel_requested());
+    smoothaf_rec_disarm_pending = 0;
+    smoothaf_monitor.enabled = smoothaf_monitor_task_requested = smoothaf_task_running = 0;
+    smoothaf_smart_peak = smoothaf_classic_peak = 5;
+    smoothaf_smart_loss = smoothaf_classic_loss = 15;
     for (int run = 0; run < 7; run++)
     for (flat = 0; flat <= (run == 4 ? 1 : run == 5 ? 0 : 2); flat++)
     {

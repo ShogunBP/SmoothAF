@@ -1,0 +1,20 @@
+#ifndef SMOOTHAF_PRESETS_H
+#define SMOOTHAF_PRESETS_H
+struct smoothaf_preset { int peak, loss, travel, budget, low_light; };
+/* Keep the three choices independent. Values follow the approved HTML prototype. */
+static inline struct smoothaf_preset smoothaf_preset_values(int scenario, int profile, int lighting)
+{
+    static const int peaks[] = {7, 5, 4};
+    static const int losses[] = {22, 15, 12};
+    static const int offsets[] = {2, 0, -2, 4};
+    struct smoothaf_preset p;
+    if (scenario < 0 || scenario > 3) scenario = 0;
+    if (profile < 0 || profile > 2) profile = 0;
+    p.low_light = !!lighting;
+    p.peak = peaks[profile];
+    p.loss = losses[profile] + offsets[scenario] + 3*p.low_light;
+    p.travel = scenario == 2 ? 5 : 4;
+    p.budget = scenario == 2 ? 10 : 8;
+    return p;
+}
+#endif

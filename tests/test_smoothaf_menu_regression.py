@@ -22,15 +22,25 @@ def test_menu_shape_and_lifecycle():
 
     # The registered root is deliberately flat and has exactly eleven entries.
     top_names = [
-        "Enable", "AF Controller", "AF Operation", "Monitoring", "Start AF",
+        "Enable", "AF Controller", "AF Operation", "Menu Mode", "Preset", "AF Profile", "Lighting", "Monitoring", "Settings", "Save RAM Log", "STOP",
         "Smart AF", "Classic AF", "Timing", "Focus Tests", "Logger / FIO",
         "Diagnostics",
     ]
     direct_names = re.findall(r'^    \{ \.name = "([^"]+)"', menu, re.MULTILINE)
     assert direct_names == top_names
+    simple_only = {"Preset", "AF Profile", "Lighting", "Settings", "Save RAM Log", "STOP"}
+    shared = {"Enable", "Menu Mode", "Monitoring"}
+    assert [n for n in direct_names if n in simple_only | shared] == [
+        "Enable", "Menu Mode", "Preset", "AF Profile", "Lighting", "Monitoring", "Settings", "Save RAM Log", "STOP"]
+    assert len([n for n in direct_names if n not in simple_only]) == 11
+    assert '"Tracking Preset"' not in menu and '"Start AF"' not in menu
+    for pref in ("smoothaf_movie_active_experimental", "smoothaf_debug_logging", "smoothaf_fio_preference",
+                 "smoothaf_menu_mode", "smoothaf_scenario", "smoothaf_profile", "smoothaf_lighting"):
+        assert f"MODULE_CONFIG({pref})" in source
+    assert "smoothaf_menu[i].shidden" in source
     top_positions = [menu.index('{ .name = "' + name + '"') for name in top_names]
     assert top_positions == sorted(top_positions)
-    assert '"STOP"' in menu and menu.index('{ .name = "STOP"') > menu.index('{ .name = "Diagnostics"')
+    assert '"STOP"' in menu and menu.rindex('{ .name = "STOP"') > menu.index('{ .name = "Diagnostics"')
     assert 'CHOICES("Smart AF", "Classic AF")' in menu
     assert 'CHOICES("Legacy HC", "Adaptive HC", "Normal AF")' in menu
     assert 'static int smoothaf_controller_selection;' in source
@@ -48,8 +58,8 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_adaptive_stages_pending_flag' in source
     assert source.count('CONFIG_INT(') == source.count('MODULE_CONFIG(')
     assert 'static CONFIG_INT("smoothaf.overlay_enabled", smoothaf_overlay_enabled, 0);' in source
-    assert source.count('CONFIG_INT(') == 39
-    assert source.count('MODULE_CONFIG(') == 39
+    assert source.count('CONFIG_INT(') == 47
+    assert source.count('MODULE_CONFIG(') == 47
     assert 'smoothaf_overlay_enabled = smoothaf_overlay_enabled ? 1 : 0;' in source
     assert 'smoothaf_overlay_deinitializing = 1;' in source
 
@@ -73,7 +83,7 @@ def test_menu_shape_and_lifecycle():
     for prefix, group in (("smart", smart), ("classic", classic)):
         for suffix in ("peak", "loss"):
             assert f".priv = &smoothaf_{prefix}_{suffix}" in group
-    assert '"Smart Preset"' in smart and '&smoothaf_smart_far' in smart
+    assert '"Smart Preset"' not in smart and '&smoothaf_smart_far' in smart
     assert '&smoothaf_far_focus_recovery' in classic
     assert 'CONFIG_INT("smoothaf.logger_enabled", smoothaf_logger_enabled, 1)' in source
     timing = menu.split('{ .name = "Timing"', 1)[1].split('    { .name = "Focus Tests"', 1)[0]
@@ -133,7 +143,7 @@ def test_menu_shape_and_lifecycle():
     operational_menu = source.split(
         "static struct menu_entry smoothaf_menu[] =", 1
     )[1].split("static unsigned int smoothaf_init(void)", 1)[0]
-    assert operational_menu.rstrip().endswith('};')
+    assert operational_menu.split('static void smoothaf_menu_visibility',1)[0].rstrip().endswith('};')
     init = source.rsplit("static unsigned int smoothaf_init(void)", 1)[1]
     runtime_add = init.index('menu_add("SmoothAF Runtime", smoothaf_runtime_init_menu, COUNT(smoothaf_runtime_init_menu));')
     sem_create = init.index('smoothaf_sem = create_named_semaphore("smoothaf_sem", 1);')
@@ -149,7 +159,7 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_af_no_episode_cancellations_update' in source
     assert 'smoothaf_monitor_configured_interval_update' in source
     assert 'smoothaf_monitor_task_state_name_for(' in source
-    assert 'static int smoothaf_movie_active_experimental;' in source
+    assert 'MODULE_CONFIG(smoothaf_movie_active_experimental)' in source
     assert 'MODULE_CONFIG(smoothaf_logger_fio_enabled)' not in source
     assert 'smoothaf_panic_latch' not in source
     assert 'smoothaf_panic_rearm' not in source
@@ -345,9 +355,9 @@ def test_production_menu_and_task_start_paths():
     assert logger_select.index("smoothaf_logger_config_toggle") < logger_select.index(
         "smoothaf_persist_logger_sync_config();"
     )
-    assert source.count(".select = smoothaf_persist_logger_config_select") == 2
-    assert source.count(".priv = &smoothaf_logger_enabled") == 1
-    assert source.count(".priv = &smoothaf_logger_fio_enabled") == 1
+    assert source.count(".select = smoothaf_persist_logger_config_select") == 4
+    assert source.count(".priv = &smoothaf_logger_enabled") == 2
+    assert source.count(".priv = &smoothaf_fio_preference") == 2
 
     # Monitoring leaves task_exited to the common starter;
     # a failed semaphore acquisition therefore cannot leave a false 'active'

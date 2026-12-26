@@ -41,6 +41,7 @@ def fix(items):
     for k in ('min','max'):x[k]=bounds.get(x[k],int(x[k]) if x[k].isdigit() else None)
     assert x['min'] is not None and x['max'] is not None,x
    assert x['key'] in defaults,x
+defaults.update(smoothaf_menu_mode=0,smoothaf_scenario=0,smoothaf_profile=0,smoothaf_lighting=0,smoothaf_debug_logging=0,smoothaf_fio_preference=0)
 fix(tree)
 data=json.dumps({'tree':tree,'defaults':defaults},ensure_ascii=False).replace('<','\\u003c')
 template=(root/'tools/menu_template.html').read_text(encoding='utf8')

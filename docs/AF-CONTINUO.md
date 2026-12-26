@@ -4,7 +4,7 @@ Este repositório contém código experimental para a 600D/T3i 1.0.2 com Magic L
 
 ## Teste de baixa luz
 
-1. Em **Smart AF → Smart Preset**, aplique AUTO contínuo com Laplacian, 50 ms de intervalo e estabilização, deslocamento extremo 4, médio 3, fino 2 e orçamento de 8 comandos do algoritmo. Use **Start AF**. O preset Classic continua em **AF Operation → Tracking Preset**. Nenhum preset autoriza a gravação experimental.
+1. No **Simple**, selecione **Preset**, **AF Profile** e **Lighting** (padrão Vlog / Stable / Normal). Pressione **Monitoring** duas vezes: monitor passivo, depois AF ativo. Para baixa luz, escolha Low Light (SAD e Edge Assist experimental).
 2. Nos submenus Smart e Classic, ajuste **Peak Tolerance %** (1–10, padrão 5, mínimo absoluto de 24 pontos) e **HOLD Loss %** (10–40, padrão 15). Aumentar a primeira aceita um retorno menos preciso. Aumentar a segunda exige perda maior para retomar. Os valores são capturados por episódio. A direção, a métrica e os tempos continuam compartilhados.
 3. No Smart, **Fine Step** define o mínimo e **Max Step** limita os passos. No Classic, **Min Step** limita o refinamento de Adaptive HC e **Vlog Step** define o máximo. O teto prevalece. Far Focus requer ambos os passos. O Smart habilita a recuperação por padrão, o Classic permite ativá-la. Com sinal confiável abaixo de 256 ou na primeira repetição AUTO após uma busca inconclusiva, uma varredura substitui a sondagem. A recuperação tem reserva própria de até 8 comandos. Uma cena plana pode levar a WAIT SCENE.
 4. Em **AF Operation**, **Spike Filter** pede uma releitura após um salto acima de 50% no caminho rápido. **Edge Assist Exp** vem desligado. Ao iniciar o monitor com centro fraco (score abaixo de 2048), pode escolher uma janela adjacente de 64×64 com contraste pelo menos 50% maior. A região fica fixa até reiniciar o monitor e pode selecionar o fundo. Sem textura utilizável, o AF pode continuar aguardando.
@@ -26,20 +26,20 @@ Este repositório contém código experimental para a 600D/T3i 1.0.2 com Magic L
 
 ## Preset e uso
 
-O preset é uma ação de configuração. Ao carregar o módulo, o modo começa em OFF. Não há simulação de half shutter, chamada ao AF nativo nem ajuste de ISO por esta rotina. A exposição automática da câmera continua independente.
+O preset configura o Smart AF; Classic permanece no Advanced. Ao carregar o módulo, somente Enable necessariamente volta a OFF. Não há simulação de half shutter, chamada ao AF nativo nem ajuste de ISO.
 
-1. Selecione **AF Operation → Tracking Preset**. Isso define ACTIVE CONTINUOUS, Adaptive HC, AUTO, SAD, passo máximo 3, intervalo e estabilização de 50 ms e limite de 6 comandos do algoritmo. Desliga Far Focus Recovery e preserva a autorização Movie Active Exp. Pode ser aplicado com o monitor em execução: PENDING indica espera pelo limite seguro da operação atual. Uma sessão de AF ativa retoma com os novos parâmetros. Por si só, o preset não inicia o motor.
-2. Para **LiveView fotográfico**, após a validação abaixo, pressione **Start AF** uma vez. O módulo ativa Enable e Monitoring automaticamente no modo ativo. Use Stop para encerrar. A lente precisa estar em AF. O cabo HDMI não altera as permissões. Em Movie sem REC o módulo ainda bloqueia o movimento. A saída HDMI precisa de teste próprio.
-3. Para **H.264**, após validar o uso manual, deixe **Monitoring OFF** antes de REC, habilite **Enable** e **Movie Active Exp** explicitamente com o modo contínuo selecionado. O início da gravação tenta iniciar o monitor. Um monitor já ativo impede esse início automático. RAW/custom e controladores concorrentes continuam bloqueados.
+1. Escolha cenário, perfil e iluminação. As 24 combinações usam AUTO contínuo, Steps físicos 3/2, intervalo e estabilização de 50 ms, Far Focus AUTO e filtro de picos. PENDING indica aplicação no próximo limite seguro. A seleção por si só não inicia o motor.
+2. Em LiveView, pressione **Monitoring** para medir sem movimentar a lente. Pressione novamente para armar o AF. Uma terceira pressão enquanto armado encerra monitor e AF. STOP também encerra e desliga Enable. AF Mode OFF permanece passivo. A lente precisa estar em AF.
+3. Em H.264, com Enable ON e modo automático ativo, REC inicia uma sessão se o monitor estiver desligado. Se já estiver passivo, REC arma o AF e o fim do clipe devolve o monitor ao estado passivo. Se o AF já estiver ativo manualmente, REC não assume sua propriedade. As exclusões existentes permanecem. Movie Active Exp continua sendo a permissão experimental de Adaptive HC.
 4. Em **AF Performance**, observe AF State, AF Session, EP Result, Lens Calls, AF CMDs This EP, AUTO Probe CMDs, Algorithm CMDs, AF Fail Streak e Next EP Block. HOLD significa referência válida e monitor estável. ACQ LIMIT significa aquisição esgotada. PAUSED exige investigar o erro e encerrar a sessão antes de tentar novamente.
 
 ## Busca rápida e confirmação
 
-Em ACTIVE CONTINUOUS, Adaptive HC e Smart AF usam o caminho rápido com Sample Int de 50, 75 ou 100 ms. O preset escolhe Adaptive HC. Smart AF mantém o orçamento próprio e os ajustes de estágios. A seleção de Post-Move Settle vale para o próximo movimento.
+Em ACTIVE CONTINUOUS, Adaptive HC e Smart AF usam o caminho rápido com Sample Int de 50, 75 ou 100 ms. Os presets atuais escolhem Smart AF. Adaptive HC continua disponível em Advanced. Smart AF mantém o orçamento próprio e os ajustes de estágios. A seleção de Post-Move Settle vale para o próximo movimento.
 
 No AUTO contínuo, a primeira sondagem prefere passo 2 se o score ainda atingir metade da referência válida. Na primeira aquisição, usa como indício de detalhe Laplacian maior que um terço do SAD. Essa relação é experimental e depende da cena. Uma busca sem ganho permite nova tentativa com passo 3 quando configurado. Um deslocamento lógico 4 do Smart AF é dividido em 2 + 2, com medição entre comandos. O AF automático aceita apenas passos 2 e 3. O passo 1 continua disponível para teste manual.
 
-Com os padrões, um retorno com até 5% de perda em relação ao pico permite confirmação estacionária. O Smart AF encerra o episódio confirmado e deixa o monitor vigiar a imagem. A queda moderada exige quatro leituras confiáveis consecutivas com score instantâneo e suavizado abaixo de 85% da referência. A detecção de queda forte do monitor continua independente. Start AF permite nova tentativa durante WAIT SCENE.
+Com os padrões, um retorno com até 5% de perda em relação ao pico permite confirmação estacionária. O Smart AF encerra o episódio confirmado e deixa o monitor vigiar a imagem. A queda moderada exige quatro leituras confiáveis consecutivas com score instantâneo e suavizado abaixo de 85% da referência. A detecção de queda forte do monitor continua independente. STOP e Monitoring permitem iniciar uma nova sessão durante WAIT SCENE.
 
 | Etapa | Versão inicial do preset | Preset rápido |
 |---|---|---|

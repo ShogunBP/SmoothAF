@@ -144,6 +144,7 @@ struct smoothaf_af_overlay_snapshot
     int16_t last_terminal_reason;
     int16_t last_terminal_reason_is_block;
     int16_t last_terminal_reason_domain;
+    int32_t score, reference;
     uint32_t episode_id;
     uint8_t valid;
 };

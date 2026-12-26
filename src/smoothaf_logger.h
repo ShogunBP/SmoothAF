@@ -117,6 +117,7 @@ typedef enum smoothaf_persist_log_event_type {
     SMOOTHAF_PERSIST_LOG_C34_CONTROLLER_V1 = 26,
     SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY     = 27,  /* score, elapsed since lens return */
     SMOOTHAF_PERSIST_LOG_TRACKING         = 28,  /* status, score, reference, state, epoch, streak */
+    SMOOTHAF_PERSIST_LOG_PRESET = 33, /* scenario, profile, light, peak, loss, travel<<16|budget */
     SMOOTHAF_PERSIST_LOG_AF_TUNING = 31, /* peak %, loss %, min, max, far, ROI */
     SMOOTHAF_PERSIST_LOG_FAR_START = 32, /* score, streak, direction, ROI */
     SMOOTHAF_PERSIST_LOG_AF_CONFIG        = 30,  /* algorithm, stages, metric, interval, settle, step */

@@ -174,3 +174,7 @@ com commit, indicador dirty quando aplicável, data e identificador no nome.
 As releases novas geram sua própria cópia em `artifacts/releases/<tag>/smoothaf-menu.html`;
 a promoção a copia para `artifacts/versions/<tag>/smoothaf-menu.html`.
 Releases antigas sem esse arquivo não recebem uma cópia retroativa.
+
+### Simple / Advanced menu
+
+See [menu redesign and test report](docs/MENU-REDESIGN.md) for the scenario/profile/lighting matrix, monitoring workflow, persistence, and validation limits.

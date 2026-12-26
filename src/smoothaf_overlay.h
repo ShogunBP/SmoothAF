@@ -6,11 +6,11 @@
 /* Fixed geometry for the 720x480 Legacy bitmap coordinate space.  The panel
  * stays away from the left-side Magic Lantern zoom area and never relies on
  * the larger 960x540 backing store for coordinates. */
-#define SMOOTHAF_OVERLAY_X       464
+#define SMOOTHAF_OVERLAY_X       536
 #define SMOOTHAF_OVERLAY_Y       8
-#define SMOOTHAF_OVERLAY_WIDTH   248
-#define SMOOTHAF_OVERLAY_HEIGHT  88
-#define SMOOTHAF_OVERLAY_LINES   6
+#define SMOOTHAF_OVERLAY_WIDTH   176
+#define SMOOTHAF_OVERLAY_HEIGHT  176
+#define SMOOTHAF_OVERLAY_LINES   12
 #define SMOOTHAF_OVERLAY_PERIOD_MS 200u
 
 struct smoothaf_overlay_gate

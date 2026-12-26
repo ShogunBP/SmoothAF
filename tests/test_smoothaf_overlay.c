@@ -20,8 +20,8 @@ int main(void)
     CHECK(smoothaf_overlay_update_due(200, 0, 0), "periodic update due");
     CHECK(smoothaf_overlay_update_due(1, 0, 1), "changed state updates immediately");
     CHECK(!smoothaf_overlay_update_due(199, 0, 0), "bounded cadence");
-    CHECK(smoothaf_overlay_rect_inside(464, 8, 248, 88, 720, 480), "top-right rectangle bounded");
-    CHECK(!smoothaf_overlay_rect_inside(600, 8, 248, 88, 720, 480), "overflow rectangle rejected");
+    CHECK(smoothaf_overlay_rect_inside(SMOOTHAF_OVERLAY_X, SMOOTHAF_OVERLAY_Y, SMOOTHAF_OVERLAY_WIDTH, SMOOTHAF_OVERLAY_HEIGHT, 720, 480), "top-right rectangle bounded");
+    CHECK(!smoothaf_overlay_rect_inside(600, 8, SMOOTHAF_OVERLAY_WIDTH, SMOOTHAF_OVERLAY_HEIGHT, 720, 480), "overflow rectangle rejected");
     if (failures) return 1;
     puts("SmoothAF overlay logic tests passed");
     return 0;
