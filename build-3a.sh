@@ -18,15 +18,7 @@ integration=$actualLegacy/modules/smoothaf
 mkdir -p $integration
 echo "integration=$integration"
 
-cp /src/src/smoothaf.c $integration/
-cp /src/src/smoothaf_core.h $integration/
-cp /src/src/smoothaf_algorithm.h $integration/
-cp /src/src/smoothaf_direction.h $integration/
-cp /src/src/smoothaf_recovery.h $integration/
-cp /src/src/smoothaf_logger.h $integration/
-cp /src/src/smoothaf_logger.c $integration/
-cp /src/src/smoothaf_logger_fio.h $integration/
-cp /src/src/smoothaf_logger_fio.c $integration/
+cp /src/src/*.c /src/src/*.h "$integration/"
 echo "CP SOURCE DONE"
 
 buildId="$(git -c core.autocrlf=true -C "$ProjectRoot" rev-parse --short=12 HEAD)-600D.102"

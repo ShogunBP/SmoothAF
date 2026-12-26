@@ -754,7 +754,7 @@ if ($ArmVerify) {
             'smoothaf_observability.h', 'smoothaf_observability.c', 'smoothaf_logger_fio.h',
             'smoothaf_logger_fio.c', 'smoothaf_menu_toggle.h', 'smoothaf_task_lifecycle.h',
             'smoothaf_d1.h', 'smoothaf_stage.h', 'smoothaf_measurement.h', 'smoothaf_measure_task.h',
-            'smoothaf_start_af_presentation.h', 'smoothaf_overlay.h',
+            'smoothaf_start_af_presentation.h', 'smoothaf_overlay.h', 'smoothaf_presets.h',
             'smoothaf_diagnostics.h', 'smoothaf_monitor.h', 'smoothaf_episode.h', 'smoothaf_authorization.h'
         )
         foreach ($sourceFile in $sourceFiles) {
