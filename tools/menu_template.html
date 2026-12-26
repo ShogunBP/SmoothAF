@@ -159,7 +159,7 @@ let saved={};
 try {saved=JSON.parse(localStorage.getItem(storageKey)||'{}')||{}}catch{}
 let mode=saved.mode==='advanced'?'advanced':'simple';
 let lastPreset=Number.isInteger(saved.lastPreset)&&saved.lastPreset>=0&&saved.lastPreset<profiles.length?saved.lastPreset:0;
-const values={...data.defaults,...profileConfig(0),...(saved.values||{}),smoothaf_enabled:0};
+const values={...data.defaults,...(saved.values||{}),smoothaf_enabled:0};
 const pages=[{name:'SmoothAF',items:[],index:0,offset:0}];
 let monitoring=false,armed=false,recording=false,recOwned=false,noticeTimer,showHelp=true,live=false,previewState="settings",scene="sharp",globalDraw=true;
 function persist(){
@@ -179,7 +179,7 @@ const oldTree=cleanTree(data.tree);
 function rootItem(name){const x=oldTree.find(x=>x.name===name);if(!x)throw Error('Menu item missing: '+name);return x}
 function child(name,group){const x=rootItem(group).children.find(x=>x.name===name);if(!x)throw Error('Missing '+group+'/'+name);return {...x}}
 const action=(name,help)=>({name,action:'simulate',help});
-const monitorItem=action('Monitoring','SET: OFF → MONITOR ON → AF ACTIVE → OFF. Sem AF Mode ativo, continua monitorando; STOP cancela.');
+const monitorItem=action('Monitoring','SET: OFF → MONITOR ON → AF ACTIVE → STOP (Enable OFF). Sem AF Mode ativo, continua monitorando; STOP cancela.');
 const modeItem=action('Menu Mode','SET: alternar Simple / Advanced. Mudar o modo não modifica os parâmetros do AF.');
 const presetItem=action('Preset','Escolha o cenário: Vlog, Subject, Movement ou Static.');
 const responseItem=action('AF Profile','Escolha Stable, Balanced ou Fast.');
@@ -285,9 +285,11 @@ function render(){
 }
 function applyProfile(dir=1){
  let sc=Math.floor(lastPreset/6), re=Math.floor(lastPreset/2)%3, li=lastPreset%2;
- if(current().items[current().index].name==='Preset')sc=(sc+dir+4)%4;
- if(current().items[current().index].name==='AF Profile')re=(re+dir+3)%3;
- if(current().items[current().index].name==='Lighting')li=(li+dir+2)%2;
+ if(profileMatches()){
+  if(current().items[current().index].name==='Preset')sc=(sc+dir+4)%4;
+  if(current().items[current().index].name==='AF Profile')re=(re+dir+3)%3;
+  if(current().items[current().index].name==='Lighting')li=(li+dir+2)%2;
+ }
  lastPreset=sc*6+re*2+li;
  Object.assign(values,profileConfig(lastPreset));
  persist();
@@ -311,7 +313,7 @@ function monitoringPress(){
   if(values.smoothaf_vlog_af_mode>=2)values.smoothaf_enabled=1;
   armed=true;recOwned=false;toast('AF started');return
  }
- monitoring=false;armed=false;recOwned=false;toast('Monitoring stopped');
+ values.smoothaf_enabled=0;monitoring=false;armed=false;recOwned=false;toast('Monitoring stopped; Enable OFF');
 }
 function recordingPress(){
  previewState='settings';$('state-select').value='settings';

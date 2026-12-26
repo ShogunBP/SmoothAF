@@ -25,7 +25,7 @@ production = "".join(map(function, [
     "smoothaf_vlog_adapter_prepare_score", "smoothaf_vlog_controller_rollback_move",
     "smoothaf_vlog_controller_rollback_recovery", "smoothaf_episode_cancel_requested",
     "smoothaf_episode_result_map", "smoothaf_episode_summary_publish",
-    "smoothaf_episode_begin", "smoothaf_log_preset", "smoothaf_persist_session_start", "smoothaf_persist_session_end",
+    "smoothaf_episode_begin", "smoothaf_log_preset", "smoothaf_persist_session_start", "smoothaf_persist_session_end", "smoothaf_logger_apply_pending",
     "smoothaf_episode_cancel_observe_and_publish", "smoothaf_episode_stop", "smoothaf_episode_cancel",
     "smoothaf_vlog_af_fail", "smoothaf_persist_logger_record_fio_errors",
     "smoothaf_persist_logger_sync_config", "smoothaf_export_busy", "smoothaf_fio_tick",
@@ -42,9 +42,10 @@ preset = "static MENU_SELECT_FUNC(smoothaf_tracking_preset_select)"
 production += "static void load_preset_args(void *priv, int delta)" + source.split(preset, 1)[1].split("\n}", 1)[0] + "\n}\n"
 start_menu = "static MENU_SELECT_FUNC(smoothaf_start_af_select)"
 production += "static void start_af(void *priv, int delta)" + source.split(start_menu, 1)[1].split("\n}", 1)[0] + "\n}\n"
+production += function("smoothaf_preset_matches")
 production += "static void load_preset(void) { load_preset_args(0,0); }\n"
 press_menu = "static MENU_SELECT_FUNC(smoothaf_monitor_press)"
-production += "static void monitor_press(void *priv, int delta)" + source.split(press_menu,1)[1].split("\n} ",1)[0].split("\n}",1)[0].replace("smoothaf_start_af_select(","start_af(") + "\n}\n"
+production += "static void monitor_press(void *priv, int delta)" + source.split(press_menu,1)[1].split("\n} ",1)[0].split("\n}",1)[0].replace("smoothaf_start_af_select(","start_af(").replace("smoothaf_stop_select(","stop_af(") + "\n}\n"
 globals_c = "\n".join(line for line in source.splitlines()
                       if re.match(r"^static (?:volatile )?(?:int|uint32_t) smoothaf_\w+", line)
                       and line.split()[3 if 'volatile' in line else 2].rstrip(';') in production
@@ -74,6 +75,8 @@ static int smoothaf_classic_loss = 15;
 static int smoothaf_classic_min = 2;
 static int smoothaf_extreme_step = 4, smoothaf_medium_step = 3, smoothaf_fine_step = 2;
 static void smoothaf_vlog_algorithm_apply_at_episode_boundary(void);
+static int smoothaf_preset_matches(void);
+static void smoothaf_persist_logger_sync_config(void);
 #define smoothaf_af_overlay_publish(...) ((void)0)
 #define smoothaf_af_publish_current_block(...) ((void)0)
 #define smoothaf_af_publish_technical_block(...) ((void)0)
@@ -160,6 +163,7 @@ static void smoothaf_enable_select(void *priv,int delta)
     smoothaf_enabled = 1;
     smoothaf_authorization_prepare_explicit_episode(&smoothaf_authorization);
 }
+static void stop_af(void *priv,int delta) { (void)priv; (void)delta; smoothaf_enabled = 0; smoothaf_monitor.enabled = smoothaf_monitor_task_requested = 0; }
 static void smoothaf_monitor_toggle_select(void *priv,int delta)
 {
     (void)priv; (void)delta;
@@ -216,6 +220,33 @@ static int smoothaf_measure(int *score, int *mean, int *sad, int *lap)
 main = r"""
 int main(void)
 {
+    /* Capture changes are applied only at a safe episode boundary. */
+    smoothaf_persist_logger_init(&smoothaf_persist_log);
+    smoothaf_logger_enabled = 0;
+    smoothaf_logger_effective = 0;
+    smoothaf_persist_session_active = 0;
+    smoothaf_af_episode_executable = 1;
+    smoothaf_af_episode_complete = 0;
+    smoothaf_logger_enabled = 1;
+    smoothaf_logger_apply_pending();
+    assert(!smoothaf_logger_effective && !smoothaf_persist_session_active);
+    smoothaf_af_episode_complete = 1;
+    smoothaf_logger_apply_pending();
+    assert(smoothaf_logger_effective && smoothaf_persist_session_active);
+    assert(smoothaf_persist_log.ring[0].event_type == SMOOTHAF_PERSIST_LOG_SESSION_START);
+    assert(smoothaf_persist_log.ring[2].event_type == SMOOTHAF_PERSIST_LOG_PRESET);
+    assert(smoothaf_persist_log.ring[3].event_type == SMOOTHAF_PERSIST_LOG_PRESET_CONTEXT);
+    smoothaf_persist_episode_started = 1;
+    smoothaf_logger_enabled = 0;
+    smoothaf_logger_apply_pending();
+    assert(smoothaf_logger_effective && smoothaf_persist_session_active);
+    smoothaf_persist_episode_started = 0;
+    smoothaf_logger_apply_pending();
+    assert(!smoothaf_logger_effective && !smoothaf_persist_session_active);
+    assert(smoothaf_persist_log.ring[smoothaf_persist_log.head-1].event_type == SMOOTHAF_PERSIST_LOG_SESSION_END);
+    smoothaf_af_episode_executable = 0;
+    smoothaf_logger_enabled = smoothaf_logger_effective = 1;
+    smoothaf_persist_logger_init(&smoothaf_persist_log);
     smoothaf_movie_recording_init(&smoothaf_movie_recording);
     smoothaf_tracking_preset_pending = 2;
     smoothaf_classic_peak = 8;
@@ -268,6 +299,8 @@ int main(void)
     assert(smoothaf_start_af_pending && starts == 1 && !moves);
     monitor_press(0,0);
     assert(!smoothaf_monitor.enabled);
+    assert(!smoothaf_enabled);
+    smoothaf_enabled = 1;
     smoothaf_monitor.enabled = smoothaf_monitor_task_requested = 1;
     /* Preset in a running continuous HOLD resumes only existing consent. */
     smoothaf_start_af_pending = 0;

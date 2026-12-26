@@ -23,7 +23,7 @@ Este documento descreve alterações de fonte e validações de software; não c
 | HTML do build | Gerador extrai as entradas do C e renderiza os modos a partir da definição atual | Geração e comparação estrutural executadas; simulação de estados, não emulação de firmware |
 | Logs | Novo evento PRESET com índices selecionados, pico/perda, travel e orçamento configurados; leitor Python atualizado | Evento aditivo, sem mudar o tamanho do registro TSV; AF_CONFIG/AF_TUNING permanecem para parâmetros efetivos. O nome do preset selecionado pode não representar alterações manuais |
 
-O primeiro carregamento após atualização aplica Vlog / Stable / Normal uma única vez, se estiver em Simple e ainda não houver estado novo de inicialização. Isso redefine os parâmetros controlados pelo preset; outras preferências, como permissões de gravação e logging, permanecem independentes. Trocar apenas Menu Mode não aplica um preset. Um asterisco ao lado do cenário indica ajustes divergentes; PENDING indica que a troca aguarda o limite de operação do monitor.
+Na primeira inicialização, os parâmetros de AF anteriores são preservados. O preset selecionado mostra * se os parâmetros divergirem; selecionar um preset explicitamente aplica os seus valores. Trocar apenas Menu Mode não aplica um preset. Um asterisco ao lado do cenário indica ajustes divergentes; PENDING indica que a troca aguarda o limite de operação do monitor.
 
 ## Matriz de presets
 
@@ -58,3 +58,5 @@ Não executados: compilação ARM, verificação do loader da versão exata do L
 5. Teste REC com Enable ON, AF permitido e monitor inicialmente desligado. Repita com monitor passivo; após encerrar REC, o monitor deve ficar passivo.
 6. Após STOP e término de REC, Save RAM Log. Confira que o log foi fechado. Reinicie a câmera e confirme que as preferências retornaram, Enable está OFF e o AF não se movimenta até autorização.
 7. Teste Advanced e compare a lista de grupos e os ajustes manuais. Verifique visualmente o painel no HDMI e LCD. Caso haja instabilidade, interrompa com STOP e guarde os logs antes de trocar o módulo.
+
+O Persistent Logger pode ser alterado durante o monitoramento: a preferência é aplicada ao concluir o episódio atual, com indicação PENDING; a sessão de log abre ou fecha nessa fronteira. PRESET descreve a seleção e PRESET_CONTEXT identifica controlador, métrica, divergência e pendência. O overlay mostra P para pendente e * para configuração personalizada.

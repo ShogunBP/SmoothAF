@@ -62,10 +62,12 @@ def analyze(paths):
                     starts += 1
                     episode, baseline, commands = eid, data[1], []
                 elif event == "PRESET":
-                    print(f"  Preset {label(('Vlog', 'Subject', 'Movement', 'Static'), data[0])} / "
+                    print(f"  Seleção preset {label(('Vlog', 'Subject', 'Movement', 'Static'), data[0])} / "
                           f"{label(('Stable', 'Balanced', 'Fast'), data[1])} / "
                           f"{label(('Normal', 'Low Light'), data[2])}  pico {data[3]}% HOLD {data[4]}% "
-                          f"travel {data[5] >> 16} budget {data[5] & 65535}")
+                          f"travel/budget {str(data[5] >> 16) + '/' + str(data[5] & 65535) if data[5] >= 0 else 'N/A (Classic)'}")
+                elif event == "PRESET_CONTEXT":
+                    print(f"  Contexto: controlador={data[0]} adaptativo={data[1]} métrica={label(('SAD', 'Laplacian'), data[2])} preset={'igual' if data[3] else 'personalizado'} pendente={data[4]} operação={data[5]}")
                 elif event == "AF_CONFIG":
                     controller = "Smart AF" if data[1] else label(
                         ("Current Vlog", "Legacy HC", "Adaptive HC", "Normal AF"), data[0])
