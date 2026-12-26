@@ -18,6 +18,25 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$script:SmoothAfInteractive = -not $NonInteractive -and -not ($Build -or $TestOnly -or $ArmVerify -or $Clean -or $Release -or $PromoteVersion -or $ValidateOnly)
+$script:SmoothAfTranscriptStarted = $false
+$script:SmoothAfLogPath = $null
+try {
+    # Use a unique local report; never overwrite a previous diagnostic log.
+    $logRoot = if ([string]::IsNullOrWhiteSpace($ArtifactsRoot)) {
+        Join-Path $PSScriptRoot 'artifacts'
+    } elseif ([IO.Path]::IsPathRooted($ArtifactsRoot)) { $ArtifactsRoot } else { Join-Path $PSScriptRoot $ArtifactsRoot }
+    $logDir = Join-Path $logRoot 'reports\build-logs'
+    New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    $logName = 'build-{0}-{1}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), ([guid]::NewGuid().ToString('N').Substring(0, 8))
+    $script:SmoothAfLogPath = Join-Path $logDir $logName
+    Start-Transcript -LiteralPath $script:SmoothAfLogPath -ErrorAction Stop | Out-Null
+    $script:SmoothAfTranscriptStarted = $true
+    Write-Host "Log desta execucao: $script:SmoothAfLogPath"
+} catch {
+    Write-Warning "Nao foi possivel iniciar o log: $($_.Exception.Message)"
+}
+try {
 
 $actionCount = @($Build, $TestOnly, $ArmVerify, $Clean, $Release, $PromoteVersion, $ValidateOnly | Where-Object { $_ }).Count
 if ($actionCount -gt 1 -and -not ($Build -and $Clean) -and -not ($Build -and $Release)) {
@@ -437,6 +456,19 @@ function Invoke-PromoteVersion(
 }
 
 # Publishing is optional and only runs after a successful local promotion.
+function Invoke-GitHubCommand([string[]]$CommandArgs, [string]$Stage) {
+    Write-Host "GitHub: $Stage"
+    $oldPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $lines = @(& gh @CommandArgs 2>&1)
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldPreference }
+    $outputText = ($lines | ForEach-Object { "$_" }) -join "`n"
+    if ($code -ne 0) { throw "GitHub: $Stage falhou (codigo $code).`n$outputText" }
+    return $outputText
+}
+
 function Publish-GitHubVersion([string]$VersionTag, [string]$VersionDir) {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
         throw 'GitHub CLI (gh) nao encontrado. Instale-o e execute gh auth login.'
@@ -460,11 +492,11 @@ function Publish-GitHubVersion([string]$VersionTag, [string]$VersionDir) {
         throw 'O commit de origem nao foi encontrado nos metadados.'
     }
     $commit = $Matches[1]
-    $repo = (& gh repo view --json nameWithOwner --jq .nameWithOwner 2>&1 | Out-String).Trim()
+    $repo = (Invoke-GitHubCommand @('repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner') 'Identificar repositorio').Trim()
     if ($LASTEXITCODE -ne 0 -or $repo -notmatch '^[^/\s]+/[^/\s]+$') {
         throw "Nao foi possivel identificar o repositorio ou a conta GitHub. $repo"
     }
-    $fullCommit = (& gh api "repos/$repo/commits/$commit" --jq .sha 2>&1 | Out-String).Trim()
+    $fullCommit = (Invoke-GitHubCommand @('api', "repos/$repo/commits/$commit", '--jq', '.sha') 'Verificar commit').Trim()
     if ($LASTEXITCODE -ne 0 -or $fullCommit -notmatch '^[0-9a-fA-F]{40}$') {
         throw "O commit $commit nao foi encontrado no GitHub. $fullCommit"
     }
@@ -476,8 +508,9 @@ function Publish-GitHubVersion([string]$VersionTag, [string]$VersionDir) {
     $releaseAssets = @($module, $manifest, $metaPath)
     $menuPath = Join-Path $VersionDir 'smoothaf-menu.html'
     if (Test-Path -LiteralPath $menuPath -PathType Leaf) { $releaseAssets += $menuPath }
-    & gh release create $VersionTag @releaseAssets --repo $repo --target $fullCommit --title "SmoothAF $VersionTag" --notes $notes
-    if ($LASTEXITCODE -ne 0) { throw 'Falha ao publicar. Verifique no GitHub se a release foi criada parcialmente antes de tentar novamente.' }
+    $createArgs = @('release', 'create', $VersionTag) + $releaseAssets + @('--repo', $repo, '--target', $fullCommit, '--title', "SmoothAF $VersionTag", '--notes', $notes)
+    try { $result = Invoke-GitHubCommand $createArgs "Publicar $VersionTag"; if ($result) { Write-Host $result } }
+    catch { throw "Falha ao publicar $VersionTag. Verifique releases e tags antes de tentar novamente.`n$($_.Exception.Message)" }
     Write-Host "Release $VersionTag publicada em $repo." -ForegroundColor Green
 }
 
@@ -493,21 +526,23 @@ function Show-GitHubVersions([string]$ArtifactsRoot) {
     }
     $versions = @(Get-ChildItem -LiteralPath $root -Directory | Where-Object { $_.Name -match '^v[1-9][0-9]*\.0$' } | Sort-Object { [int]($_.Name.Substring(1).Split('.')[0]) })
     if ($versions.Count -eq 0) { Write-Host 'Nenhuma versao final local encontrada.'; return }
-    $repo = (& gh repo view --json nameWithOwner --jq .nameWithOwner 2>&1 | Out-String).Trim()
+    $repo = (Invoke-GitHubCommand @('repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner') 'Identificar repositorio').Trim()
     if ($LASTEXITCODE -ne 0 -or $repo -notmatch '^[^/\s]+/[^/\s]+$') {
         Write-Warning "Nao foi possivel identificar o repositorio: $repo"
         return
     }
     # A failed query is unknown, never evidence that a release is missing.
-    $releaseLines = @(& gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | [.tag_name, (.draft|tostring), (.prerelease|tostring)] | @tsv' 2>&1)
-    if ($LASTEXITCODE -ne 0) { Write-Warning "Nao foi possivel consultar as releases do GitHub: $releaseLines"; return }
+    $releaseJson = Invoke-GitHubCommand @('api', '--paginate', '--slurp', "repos/$repo/releases?per_page=100") 'Consultar releases'
     $releaseStatus = @{}
-    foreach ($line in $releaseLines) {
-        $parts = "$line" -split "`t"
-        if ($parts.Count -ge 3) {
-            $releaseStatus[$parts[0]] = if ($parts[1] -eq 'true') { 'RASCUNHO' } elseif ($parts[2] -eq 'true') { 'PRE-RELEASE' } else { 'PUBLICADO' }
+    try {
+        $pages = ConvertFrom-Json -InputObject $releaseJson -ErrorAction Stop
+        foreach ($page in $pages) {
+            foreach ($release in $page) {
+                if ($null -eq $release.tag_name) { throw 'Resposta sem tag_name.' }
+                $releaseStatus[$release.tag_name] = if ($release.draft) { 'RASCUNHO' } elseif ($release.prerelease) { 'PRE-RELEASE' } else { 'PUBLICADO' }
+            }
         }
-    }
+    } catch { throw "Nao foi possivel interpretar as releases: $($_.Exception.Message)" }
     Write-Host "`nVersoes locais em $root - GitHub $repo"
     Write-Host 'Git indica se os tres arquivos estao rastreados no repositorio local.'
     $items = @()
@@ -545,7 +580,7 @@ function Show-GitHubVersions([string]$ArtifactsRoot) {
     if ((Read-Host "Publicar $names em $repo? [s/N]").Trim() -notmatch '^(?i:s|sim|y|yes)$') { return }
     foreach ($item in $selected) {
         try { Publish-GitHubVersion -VersionTag $item.Tag -VersionDir $item.Path }
-        catch { Write-Warning "Falha em $($item.Tag): $_" }
+        catch { Write-Warning "Falha em $($item.Tag): $($_.Exception.Message)" }
     }
 }
 
@@ -633,7 +668,7 @@ if (-not $hasExplicitAction -and -not $NonInteractive) {
         '3' { $TestOnly = $true }
         '4' { $PromoteVersion = $true }
         '5' { $ValidateOnly = $true }
-        '6' { Show-GitHubVersions -ArtifactsRoot $OutputRoot; exit 0 }
+        '6' { Show-GitHubVersions -ArtifactsRoot $OutputRoot; if (-not [Console]::IsInputRedirected) { [void](Read-Host 'Pressione Enter para fechar') }; exit 0 }
         '0' { Write-Host 'Saindo.'; exit 0 }
         'q' { Write-Host 'Saindo.'; exit 0 }
         default { throw "Opção inválida: '$menuChoice'." }
@@ -850,4 +885,18 @@ try {
 }
 finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+}
+
+} catch {
+    Write-Host "`nERRO: $($_.Exception.Message)" -ForegroundColor Red
+    if ($_.InvocationInfo -and $_.InvocationInfo.PositionMessage) {
+        Write-Host $_.InvocationInfo.PositionMessage -ForegroundColor DarkYellow
+    }
+    if ($script:SmoothAfLogPath) { Write-Host "Log: $script:SmoothAfLogPath" }
+    if ($script:SmoothAfInteractive -and -not [Console]::IsInputRedirected) {
+        [void](Read-Host 'Pressione Enter para fechar')
+    }
+    exit 1
+} finally {
+    if ($script:SmoothAfTranscriptStarted) { Stop-Transcript | Out-Null }
 }

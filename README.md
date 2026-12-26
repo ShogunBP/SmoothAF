@@ -157,3 +157,13 @@ Releases anteriores sem HTML podem ser promovidas normalmente, com aviso.
 O simulador é incluído como anexo ao publicar uma versão no GitHub quando
 estiver presente. Se a estrutura ou os limites no código mudarem, o gerador
 pode exigir atualização e o build interromperá a geração da release.
+
+### Diagnostico do gerenciador de builds
+
+Cada execucao tenta gravar um registro em `artifacts/reports/build-logs/` (ou
+no caminho equivalente dentro de `-ArtifactsRoot`). O caminho aparece no inicio.
+O registro inclui mensagens e erros exibidos na sessao; revise seu conteudo
+antes de compartilha-lo, pois pode conter caminhos locais e dados do repositorio.
+Erros de comandos do GitHub indicam a etapa, codigo de saida e mensagem do CLI.
+No menu interativo, a tela aguarda Enter apos consultar/publicar versoes ou
+apresentar um erro. Em modo nao interativo, erros retornam codigo de saida 1.
