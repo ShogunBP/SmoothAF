@@ -5688,7 +5688,10 @@ static MENU_SELECT_FUNC(smoothaf_logging_select)
 static MENU_UPDATE_FUNC(smoothaf_logging_update)
 {
     static const char *const names[]={"OFF","RAM Only","Auto Save","Diagnostic","Custom"};
-    MENU_SET_VALUE("%s",names[smoothaf_log_mode()]);
+    int mode=smoothaf_log_mode();
+    static const char *const hints[]={"AF and debug logs off.","AF events in RAM; export after STOP.","AF events saved to SD during monitoring.","Auto Save plus debug history in RAM.","Custom advanced logging settings."};
+    MENU_SET_VALUE("%s",names[mode]);
+    MENU_SET_HELP("%s",hints[mode]);
 }
 
 static const char *smoothaf_log_status(void)
@@ -5710,7 +5713,17 @@ static const char *smoothaf_log_status(void)
 
 static MENU_UPDATE_FUNC(smoothaf_log_status_update)
 {
-    MENU_SET_VALUE("%s",smoothaf_log_status());
+    const char *state=smoothaf_log_status();
+    MENU_SET_VALUE("%s",state);
+    if (!strcmp(state,"SD") || !strcmp(state,"DBG SD")) MENU_SET_HELP("SD file open; AF events are being saved.");
+    else if (!strcmp(state,"ERR")) MENU_SET_HELP("Log error; check SD and Logs > Storage.");
+    else if (!strcmp(state,"FULL")) MENU_SET_HELP("RAM log almost full; export after STOP.");
+    else if (!strcmp(state,"DROP")) MENU_SET_HELP("Events lost; check Logs > Storage.");
+    else if (!strcmp(state,"READY")) MENU_SET_HELP("Logging ready; start monitoring.");
+    else if (!strcmp(state,"RAM")) MENU_SET_HELP("AF events in RAM; export after STOP.");
+    else if (!strcmp(state,"DBG RAM")) MENU_SET_HELP("Debug in RAM; check Logs > Log Diagnostics.");
+    else if (!strcmp(state,"OFF")) MENU_SET_HELP("Logging is off.");
+    else MENU_SET_HELP("Log change or save in progress; wait.");
 }
 
 static MENU_UPDATE_FUNC(smoothaf_log_file_update)
@@ -5908,6 +5921,26 @@ static MENU_SELECT_FUNC(smoothaf_learn_select)
         smoothaf_scan_active=0;
         smoothaf_scan_status=-2;
     }
+}
+
+static MENU_UPDATE_FUNC(smoothaf_scan_mode_update)
+{
+    static const char *const names[]={"Quick","Standard","Full"};
+    static const char *const hints[]={"1 position; no lens movement.","7 positions; 12 Step 2 commands.","17 positions; 32 Step 2 commands."};
+    int mode=smoothaf_scan_mode;
+    if (mode<0 || mode>2) mode=1;
+    MENU_SET_VALUE("%s",names[mode]);
+    MENU_SET_HELP("%s",hints[mode]);
+}
+
+static MENU_UPDATE_FUNC(smoothaf_focus_map_update)
+{
+    static const char *const names[]={"OFF","ROI","Edges","Tracking"};
+    static const char *const hints[]={"Focus map off.","Shows the focus measurement area.","White marks show detail in the focus area.","Shows learned background and target regions."};
+    int mode=smoothaf_focus_map;
+    if (mode<0 || mode>3) mode=0;
+    MENU_SET_VALUE("%s",names[mode]);
+    MENU_SET_HELP("%s",hints[mode]);
 }
 
 static MENU_UPDATE_FUNC(smoothaf_learn_update)
@@ -7840,17 +7873,17 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "Scene Tracking", .select = menu_open_submenu,
           .children = (struct menu_entry[]){
             { .name = "Use Background", .priv = &smoothaf_bg_use, .max = 1,
-              .help = "Smart Vlog only. Requires a learned scene in RAM." },
+              .help = "Smart Vlog; learned background clears at power off." },
             { .name = "Scan Mode", .priv = &smoothaf_scan_mode, .max = 2,
-              .choices = CHOICES("Quick","Standard","Full"),
-              .help = "1 fixed, 7 or 17 samples. Standard and Full move the lens." },
+              .choices = CHOICES("Quick","Standard","Full"), .update = smoothaf_scan_mode_update,
+              .help = "Select background scan range." },
             { .name = "Learn Background", .select = smoothaf_learn_select, .update = smoothaf_learn_update,
-              .help = "Idle LV, Enable ON, REC off. Leave frame in 5s. SET again cancels." },
+              .help = "Stop monitor, Enable ON, REC off. Exit frame in 5s." },
             { .name = "Clear Background", .select = smoothaf_clear_bg_select,
               .help = "Clear RAM reference after STOP." },
             { .name = "Focus Map", .priv = &smoothaf_focus_map, .max = 3,
-              .choices = CHOICES("OFF","ROI","Edges","Tracking"),
-              .help = "Requires Overlay and Global Draw. White marks show strong detail." },
+              .choices = CHOICES("OFF","ROI","Edges","Tracking"), .update = smoothaf_focus_map_update,
+              .help = "Requires Overlay and Global Draw." },
             MENU_EOL,
           } },
         { .name = "Operation Status", .update = smoothaf_operation_status_update },
@@ -7893,17 +7926,17 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "Vlog Tracking", .select = menu_open_submenu,
           .children = (struct menu_entry[]){
             { .name = "Use Background", .priv = &smoothaf_bg_use, .max = 1,
-              .help = "Smart Vlog only. Requires a learned scene in RAM." },
+              .help = "Smart Vlog; learned background clears at power off." },
             { .name = "Scan Mode", .priv = &smoothaf_scan_mode, .max = 2,
-              .choices = CHOICES("Quick","Standard","Full"),
-              .help = "1 fixed, 7 or 17 samples. Standard and Full move the lens." },
+              .choices = CHOICES("Quick","Standard","Full"), .update = smoothaf_scan_mode_update,
+              .help = "Select background scan range." },
             { .name = "Learn Background", .select = smoothaf_learn_select, .update = smoothaf_learn_update,
-              .help = "Idle LV, Enable ON, REC off. Leave frame in 5s. SET again cancels." },
+              .help = "Stop monitor, Enable ON, REC off. Exit frame in 5s." },
             { .name = "Clear Background", .select = smoothaf_clear_bg_select,
               .help = "Clear RAM reference after STOP." },
             { .name = "Focus Map", .priv = &smoothaf_focus_map, .max = 3,
-              .choices = CHOICES("OFF","ROI","Edges","Tracking"),
-              .help = "Requires Overlay and Global Draw. White marks show strong detail." },
+              .choices = CHOICES("OFF","ROI","Edges","Tracking"), .update = smoothaf_focus_map_update,
+              .help = "Requires Overlay and Global Draw." },
             MENU_EOL,
           } },
         { .name = "Overlay Enable", .priv = &smoothaf_overlay_enabled,
