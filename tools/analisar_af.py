@@ -76,6 +76,24 @@ def analyze(paths):
                 elif event == "AF_TUNING":
                     print(f"  EP {eid}  tolerância {data[0]}%  perda HOLD {data[1]}%  "
                           f"passos {data[2]}..{data[3]}  Far habilitado {data[4]}  ROI {data[5]}")
+                elif event in ("HOLD_ENTER", "HOLD_EXIT"):
+                    state = label(("OFF", "inicial", "estável", "possível desfoque", "incerto"), data[3])
+                    print(f"  {ts} ms  EP {eid}  {event}  score {data[0]}  ref {data[1]}  média {data[2]}  monitor {state}  luz {data[4]}  ROI {data[5]}")
+                elif event in ("HOLD_RECHECK", "REFOCUS_CANCEL"):
+                    print(f"  {ts} ms  EP {eid}  {event}  score {data[0]}  ref {data[1]}  média {data[2]}  perda {data[3]}%  luz {data[4]}")
+                elif event == "HOLD_HISTORY":
+                    count = min(4, max(0, data[4]))
+                    print(f"  EP {eid}  histórico antes da saída {data[4-count:4]}  perda {data[5]}%")
+                elif event == "STEP_REASON":
+                    print(f"  EP {eid}  sondagem {data[0]}  score {data[1]}  ref {data[2]}  aproximação {data[4]}  limites {data[5]}")
+                elif event == "FAR_REASON":
+                    print(f"  EP {eid}  Far por {'limite anterior' if data[0] else 'score baixo'}  score {data[1]}  ref {data[2]}")
+                elif event == "BACKGROUND_MATCH":
+                    print(f"  {ts} ms  fundo {data[0]}%  plano {data[1]}  alvo {data[2]}  ausente {data[3]}  aproximação {data[4]}  posição {data[5]}")
+                elif event == "ROI_CHANGE":
+                    print(f"  {ts} ms  ROI {data[0]} → {data[1]}  origem {data[2]},{data[3]}")
+                elif event in ("TARGET_LOST", "TARGET_RETURN"):
+                    print(f"  {ts} ms  {event}  região {data[2]}  fundo {data[3]}%")
                 elif event == "FAR_START" and session:
                     far_starts += 1
                     print(f"  EP {eid}  Far Focus iniciado  score {data[0]}  limites seguidos {data[1]}")

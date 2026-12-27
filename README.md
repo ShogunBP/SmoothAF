@@ -1,5 +1,7 @@
 # SmoothAF
 
+[Guia atual de Vlog, Learn Background, Focus Map e AF Logging](docs/VLOG-TRACKING.md)
+
 **Experimental** · [Revisão do AF contínuo, preset e testes na T3i](docs/AF-CONTINUO.md) · [Logs em RAM e exportação manual](docs/SmoothAF-logs.md)
 
 **SmoothAF v0.8.0-beta.1 - Experimental pre-release**

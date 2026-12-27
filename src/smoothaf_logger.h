@@ -117,6 +117,17 @@ typedef enum smoothaf_persist_log_event_type {
     SMOOTHAF_PERSIST_LOG_C34_CONTROLLER_V1 = 26,
     SMOOTHAF_PERSIST_LOG_SAMPLE_RETRY     = 27,  /* score, elapsed since lens return */
     SMOOTHAF_PERSIST_LOG_TRACKING         = 28,  /* status, score, reference, state, epoch, streak */
+    SMOOTHAF_PERSIST_LOG_HOLD_ENTER = 35,
+    SMOOTHAF_PERSIST_LOG_HOLD_EXIT = 36,
+    SMOOTHAF_PERSIST_LOG_HOLD_RECHECK = 37,
+    SMOOTHAF_PERSIST_LOG_REFOCUS_CANCEL = 38,
+    SMOOTHAF_PERSIST_LOG_STEP_REASON = 39,
+    SMOOTHAF_PERSIST_LOG_FAR_REASON = 40,
+    SMOOTHAF_PERSIST_LOG_ROI_CHANGE = 41,
+    SMOOTHAF_PERSIST_LOG_BACKGROUND_MATCH = 42,
+    SMOOTHAF_PERSIST_LOG_TARGET_LOST = 43,
+    SMOOTHAF_PERSIST_LOG_TARGET_RETURN = 44,
+    SMOOTHAF_PERSIST_LOG_HOLD_HISTORY = 45,
     SMOOTHAF_PERSIST_LOG_PRESET_CONTEXT = 34, /* controller, adaptive, metric, match, pending, operation */
     SMOOTHAF_PERSIST_LOG_PRESET = 33, /* scenario, profile, light, peak, loss, travel<<16|budget */
     SMOOTHAF_PERSIST_LOG_AF_TUNING = 31, /* peak %, loss %, min, max, far, ROI */

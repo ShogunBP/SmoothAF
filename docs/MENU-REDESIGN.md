@@ -1,5 +1,7 @@
 # SmoothAF — relatório da implementação Simple / Advanced
 
+> [Guia atual de Vlog, Learn Background, Focus Map e AF Logging](VLOG-TRACKING.md). O texto abaixo documenta a versão anterior do menu.
+
 Base: main `478dfd0018f8c3645c5995be0251a3d3debf3cf7`.
 Referência aprovada: `smoothaf-menu-cenarios.html` (protótipo de 26/12/2026).
 Este documento descreve alterações de fonte e validações de software; não certifica a execução física na T3i.

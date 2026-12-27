@@ -32,9 +32,12 @@ production = "".join(map(function, [
     "smoothaf_vlog_algorithm_value", "smoothaf_vlog_algorithm_apply_at_episode_boundary",
     "smoothaf_vlog_algorithm_start_episode", "smoothaf_movie_start_automatic",
     "smoothaf_movie_stop_automatic", "smoothaf_movie_recording_transition",
-    "smoothaf_move_with_step", "smoothaf_tracking_status", "smoothaf_tracking_preset_apply",
+    "smoothaf_decision", "smoothaf_vlog_profile", "smoothaf_scene_measure", "smoothaf_scan_block", "smoothaf_move_with_step", "smoothaf_tracking_status", "smoothaf_tracking_preset_apply",
     "smoothaf_apply_pending_configuration", "smoothaf_monitor_task",
+    "smoothaf_scan_wait", "smoothaf_scan_plane", "smoothaf_scan_task",
+    "smoothaf_logging_changed", "smoothaf_log_mode",
 ]))
+production += "static void logging_mode_select(int delta)" + source.split("static MENU_SELECT_FUNC(smoothaf_logging_select)",1)[1].split("\n}",1)[0] + "\n}\n"
 save_menu = "static MENU_SELECT_FUNC(smoothaf_save_log_select)"
 production += "static void save_log(void)" + source.split(save_menu, 1)[1].split("\n}", 1)[0] + "\n}\n"
 production = re.search(r"enum smoothaf_save_state \{.*?\};", source, re.S).group() + "\n" + production
@@ -58,6 +61,21 @@ stubs = r"""
 #include <stdio.h>
 #include "smoothaf_episode.h"
 #include "smoothaf_presets.h"
+#include "smoothaf_scene.h"
+static struct saf_scene smoothaf_scene;
+static int smoothaf_scene_measure(struct smoothaf_measurement_frame *,int,int *,int *,int *);
+static struct saf_view smoothaf_view;
+static int smoothaf_scan_seconds,smoothaf_scan_progress,smoothaf_scan_total;
+static int smoothaf_bg_use,smoothaf_focus_map,smoothaf_debug_logging,smoothaf_overlay_enabled;
+static unsigned char image[144*112*2];
+static struct vram_info { unsigned char *vram; int width,height,pitch; } camera={image,144,112,288};
+static struct vram_info *get_yuv422_vram(void) { return &camera; }
+static unsigned cli(void) {return 0;}
+static void sei(unsigned irq) {(void)irq;}
+#define lv_paused 0
+#define ml_shutdown_requested 0
+
+static int scan_calls,scan_rec,scan_stop,scan_position,scene_test;
 static int smoothaf_edge_assist;
 static int smoothaf_scenario, smoothaf_profile=1, smoothaf_lighting, smoothaf_profile_initialized, smoothaf_fio_preference;
 static void menu_numeric_toggle(int *p, int delta, int min, int max) { *p += delta; if (*p>max) *p=min; if (*p<min) *p=max; }
@@ -86,6 +104,7 @@ static void smoothaf_persist_logger_sync_config(void);
 #define smoothaf_lens_call_block_reason() 0
 #include "smoothaf_logger.h"
 #include "smoothaf_diagnostics.h"
+static struct smoothaf_log_buffer smoothaf_log;
 #include "smoothaf_logger_fio.h"
 #include "smoothaf_build_id.h"
 static int available = 1;
@@ -147,6 +166,8 @@ static void msleep(unsigned delay)
             relock = clock_ms - moved_at;
     }
     clock_ms += delay;
+    if (smoothaf_scan_active && scan_rec && clock_ms>=5100) recording=1;
+    if (smoothaf_scan_active && scan_stop && clock_ms>=2000) smoothaf_task_stop_requested=1;
     assert(clock_ms < 30000);
     if (clock_ms >= 26000) smoothaf_monitor.enabled = 0;
 }
@@ -174,6 +195,13 @@ static void smoothaf_monitor_toggle_select(void *priv,int delta)
 static int lens_focus(int dir, int step, int wait, int extra)
 {
     assert(wait == 1 && extra == 0);
+    if (smoothaf_scan_active) {
+        assert(!recording && !smoothaf_task_stop_requested && step==2 && smoothaf_enabled);
+        scan_calls++;
+        scan_position+=dir;
+        return 1;
+    }
+    if (scene_test) assert(clock_ms>600 && clock_ms<1000);
     assert(smoothaf_vlog_af.commands < (smart ? 12u : fast ? 10u : 16u));
     if (moves && smoothaf_vlog_af.commands)
     {
@@ -194,6 +222,16 @@ static int lens_focus(int dir, int step, int wait, int extra)
 }
 static int smoothaf_measure(int *score, int *mean, int *sad, int *lap)
 {
+    if (scene_test) {
+        struct smoothaf_measurement_frame f={image,144,112,288};
+        if (clock_ms<=600) assert(!moves);
+        if (clock_ms>600 && clock_ms<1000) {
+            memset(image+48*288,160,16*288);
+        } else memset(image,80,sizeof(image));
+        int ok=smoothaf_scene_measure(&f,SMOOTHAF_METRIC_SAD,mean,sad,lap);
+        *score=*sad;
+        return ok;
+    }
     if (!flat && clock_ms >= 9000 && target == 12)
     {
         assert(pos == (mirrored ? -12 : 12) && smoothaf_vlog_af.episodes_completed == 1);
@@ -220,6 +258,28 @@ static int smoothaf_measure(int *score, int *mean, int *sad, int *lap)
 main = r"""
 int main(void)
 {
+    smoothaf_persist_logger_init(&smoothaf_persist_log);
+    smoothaf_logger_enabled=0;
+    for (int mode=1; mode<=4; mode++) {
+        logging_mode_select(1);
+        assert(smoothaf_log_mode()==mode%4);
+        assert(!smoothaf_logger_fio_enabled);
+    }
+    for(int pass=0; pass<5; pass++) {
+        smoothaf_authorization_init(&smoothaf_authorization);
+        recording=clock_ms=scan_calls=scan_position=smoothaf_task_stop_requested=0;
+        smoothaf_scan_active=smoothaf_enabled=1;
+        scan_stop=pass==3; scan_rec=pass==4;
+        smoothaf_scan_total=pass==0 ? 1 : pass==1 ? 7 : 17;
+        memset(image,80,sizeof(image));
+        smoothaf_scan_task();
+        assert(!smoothaf_scan_active && !smoothaf_test_session && !smoothaf_authorization.episode_active);
+        if (pass<3) {
+            assert(smoothaf_scene.count==smoothaf_scan_total && smoothaf_scan_status==1);
+            assert(scan_position==0 && scan_calls==2*(smoothaf_scan_total-1));
+        } else assert(smoothaf_scan_status==-1 && scan_calls==(pass==3 ? 0 : 1));
+    }
+    smoothaf_bg_use=recording=clock_ms=smoothaf_enabled=0;
     /* Capture changes are applied only at a safe episode boundary. */
     smoothaf_persist_logger_init(&smoothaf_persist_log);
     smoothaf_logger_enabled = 0;
@@ -362,13 +422,23 @@ int main(void)
     smoothaf_monitor.enabled = smoothaf_monitor_task_requested = smoothaf_task_running = 0;
     smoothaf_smart_peak = smoothaf_classic_peak = 5;
     smoothaf_smart_loss = smoothaf_classic_loss = 15;
-    for (int run = 0; run < 7; run++)
+    for (int run = -1; run < 7; run++)
     for (flat = 0; flat <= (run == 4 ? 1 : run == 5 ? 0 : 2); flat++)
     {
-        fast = run > 0;
+        fast = run != 0;
         smoothaf_post_move_settle = fast ? SMOOTHAF_POST_MOVE_SETTLE_50 : SMOOTHAF_POST_MOVE_SETTLE_120;
         mirrored = run == 6;
-        smart = run == 4;
+        scene_test=run<0;
+        if (scene_test && flat) continue;
+        smart = run == 4 || scene_test;
+        if (scene_test) {
+            smoothaf_bg_use=1;
+            smoothaf_scenario=0;
+            smoothaf_scene.width=144;
+            smoothaf_scene.height=112;
+            smoothaf_scene.count=1;
+            for (int cell=0;cell<63;cell++) smoothaf_scene.bank[0].cell[cell]=(struct saf_cell){.y=80};
+        }
         smoothaf_vlog_algorithm = smart ? SMOOTHAF_ALGORITHM_CURRENT_VLOG : SMOOTHAF_ALGORITHM_ADAPTIVE_HC;
         smoothaf_adaptive_stages = smart;
         smoothaf_vlog_algorithm_apply_at_episode_boundary();
@@ -397,6 +467,17 @@ int main(void)
         smoothaf_persist_session_start();
         smoothaf_episode_begin(SMOOTHAF_EPISODE_EVENT_ARM);
         smoothaf_monitor_task();
+        if (scene_test) {
+            int lost=0,returned=0;
+            for(unsigned i=0;i<smoothaf_persist_log.head;i++) {
+                int e=smoothaf_persist_log.ring[i].event_type;
+                lost+=e==SMOOTHAF_PERSIST_LOG_TARGET_LOST;
+                returned+=e==SMOOTHAF_PERSIST_LOG_TARGET_RETURN;
+            }
+            assert(moves && lost>=2 && returned>=1 && !smoothaf_authorization.episode_active);
+            smoothaf_bg_use=smoothaf_scene.count=0;
+            continue;
+        }
         unsigned far = 0, tuning = 0, begins = 0, ends = 0, commands = 0, retries = 0, quiet = 0, hold = 0;
         assert(!smoothaf_persist_log_get_dropped(&smoothaf_persist_log));
         for (unsigned i = 0; i < smoothaf_persist_log.head; ++i) {
@@ -405,7 +486,8 @@ int main(void)
             case SMOOTHAF_PERSIST_LOG_FAR_START: ++far; break;
             case SMOOTHAF_PERSIST_LOG_AF_TUNING:
                 assert(r->payload[0] == 5 && r->payload[1] == 15);
-                assert(r->payload[4] == smart);
+                assert(r->payload[4] == (smart && r->payload[3] == 3));
+                if (smart && !flat && tuning) assert(r->payload[3] == 2);
                 ++tuning; break;
             case SMOOTHAF_PERSIST_LOG_EPISODE_START: ++begins; break;
             case SMOOTHAF_PERSIST_LOG_EPISODE_END:

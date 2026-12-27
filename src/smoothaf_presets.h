@@ -13,6 +13,7 @@ static inline struct smoothaf_preset smoothaf_preset_values(int scenario, int pr
     p.low_light = !!lighting;
     p.peak = peaks[profile];
     p.loss = losses[profile] + offsets[scenario] + 3*p.low_light;
+    if (!scenario && profile!=2) p.loss=(profile ? 22 : 30)+3*p.low_light;
     p.travel = scenario == 2 ? 5 : 4;
     p.budget = scenario == 2 ? 10 : 8;
     return p;

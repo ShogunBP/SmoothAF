@@ -22,16 +22,16 @@ def test_menu_shape_and_lifecycle():
 
     # The registered root is deliberately flat and has exactly eleven entries.
     top_names = [
-        "Enable", "AF Controller", "AF Operation", "Menu Mode", "Preset", "AF Profile", "Lighting", "Monitoring", "Settings", "Save RAM Log", "STOP",
-        "Smart AF", "Classic AF", "Timing", "Focus Tests", "Logger / FIO",
+        "Enable", "AF Controller", "AF Operation", "Menu Mode", "Preset", "AF Profile", "Lighting", "Monitoring", "Settings", "Export Pending Log", "STOP",
+        "Smart AF", "Classic AF", "Timing", "Focus Tests", "Logs",
         "Diagnostics",
     ]
     direct_names = re.findall(r'^    \{ \.name = "([^"]+)"', menu, re.MULTILINE)
     assert direct_names == top_names
-    simple_only = {"Preset", "AF Profile", "Lighting", "Settings", "Save RAM Log", "STOP"}
+    simple_only = {"Preset", "AF Profile", "Lighting", "Settings", "Export Pending Log", "STOP"}
     shared = {"Enable", "Menu Mode", "Monitoring"}
     assert [n for n in direct_names if n in simple_only | shared] == [
-        "Enable", "Menu Mode", "Preset", "AF Profile", "Lighting", "Monitoring", "Settings", "Save RAM Log", "STOP"]
+        "Enable", "Menu Mode", "Preset", "AF Profile", "Lighting", "Monitoring", "Settings", "Export Pending Log", "STOP"]
     assert len([n for n in direct_names if n not in simple_only]) == 11
     assert '"Tracking Preset"' not in menu and '"Start AF"' not in menu
     for pref in ("smoothaf_movie_active_experimental", "smoothaf_debug_logging", "smoothaf_fio_preference",
@@ -58,8 +58,8 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_adaptive_stages_pending_flag' in source
     assert source.count('CONFIG_INT(') == source.count('MODULE_CONFIG(')
     assert 'static CONFIG_INT("smoothaf.overlay_enabled", smoothaf_overlay_enabled, 0);' in source
-    assert source.count('CONFIG_INT(') == 47
-    assert source.count('MODULE_CONFIG(') == 47
+    assert source.count('CONFIG_INT(') == 50
+    assert source.count('MODULE_CONFIG(') == 50
     assert 'smoothaf_overlay_enabled = smoothaf_overlay_enabled ? 1 : 0;' in source
     assert 'smoothaf_overlay_deinitializing = 1;' in source
 
@@ -93,7 +93,7 @@ def test_menu_shape_and_lifecycle():
         assert name in timing
     assert '"Sample Int"' not in timing
 
-    focus_tests = menu.split('{ .name = "Focus Tests"', 1)[1].split('    { .name = "Logger / FIO"', 1)[0]
+    focus_tests = menu.split('{ .name = "Focus Tests"', 1)[1].split('    { .name = "Logs"', 1)[0]
     for name in ('"Measure"', '"Measure Result"', '"D1 Collect"', '"D1 Cadence"',
                  '"D1 Status"', '"Focus Step"', '"Manual Direction"', '"Focus Test"',
                  '"Test Controller"', '"AUTO Result"', '"AUTO Commands"',
@@ -101,9 +101,9 @@ def test_menu_shape_and_lifecycle():
         assert name in focus_tests
     assert '"AF Algorithm"' not in focus_tests
 
-    logger = menu.split('{ .name = "Logger / FIO"', 1)[1].split('    { .name = "Diagnostics"', 1)[0]
-    for name in ('"Persistent Logger"', '"Logger FIO Enable"', '"Debug Logging"',
-                 '"Logger Max File KB"', '"Logger Max Files"', '"Logger Status"',
+    logger = menu.split('{ .name = "Logs"', 1)[1].split('    { .name = "Diagnostics"', 1)[0]
+    for name in ('"AF Logging"', '"Capture AF Events"', '"Auto Write to SD"', '"Debug Logging"',
+                 '"Max File KB"', '"Max Files"', '"Log Status"',
                  '"RAM Log Viewer"', '"Episode History"', '"SMTH000.LOG'):
         if name == '"SMTH000.LOG':
             assert 'SMTH000.LOG' in logger
@@ -353,11 +353,12 @@ def test_production_menu_and_task_start_paths():
     assert "smoothaf_logger_config_toggle(priv, delta, menu_numeric_toggle)" in logger_select
     assert '#include "smoothaf_menu_toggle.h"' in source
     assert logger_select.index("smoothaf_logger_config_toggle") < logger_select.index(
-        "smoothaf_persist_logger_sync_config();"
+        "smoothaf_logging_changed();"
     )
-    assert source.count(".select = smoothaf_persist_logger_config_select") == 4
-    assert source.count(".priv = &smoothaf_logger_enabled") == 2
-    assert source.count(".priv = &smoothaf_fio_preference") == 2
+    assert source.count(".select = smoothaf_persist_logger_config_select") == 2
+    assert source.count(".select = smoothaf_logging_select") == 2
+    assert source.count(".priv = &smoothaf_logger_enabled") == 1
+    assert source.count(".priv = &smoothaf_fio_preference") == 1
 
     # Monitoring leaves task_exited to the common starter;
     # a failed semaphore acquisition therefore cannot leave a false 'active'

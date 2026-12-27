@@ -7,7 +7,7 @@ int main(void)
     /* Golden values from the approved HTML, in Vlog/Subject/Movement/Static,
        Stable/Balanced/Fast order, Normal then Low Light. */
     static const int hold[4][3][2] = {
-        {{24,27},{17,20},{14,17}}, {{22,25},{15,18},{12,15}},
+        {{30,33},{22,25},{14,17}}, {{22,25},{15,18},{12,15}},
         {{20,23},{13,16},{10,13}}, {{26,29},{19,22},{16,19}}
     };
     int count = 0;
@@ -21,7 +21,7 @@ int main(void)
         count++;
     }
     struct smoothaf_preset p = smoothaf_preset_values(-1,99,0);
-    assert(p.peak == 7 && p.loss == 24);
+    assert(p.peak == 7 && p.loss == 30);
     printf("SmoothAF preset matrix: %d/24 PASS\n",count);
     return 0;
 }

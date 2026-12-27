@@ -1,5 +1,7 @@
 # SmoothAF na T3i · revisão dos logs
 
+> [Guia atual de Vlog, Learn Background, Focus Map e AF Logging](VLOG-TRACKING.md). O texto abaixo documenta a versão anterior do menu.
+
 Base revisada em 17/12/2026 — branch `codex/continuous-af`, commit publicado `b79e08d`. Esta proposta altera a coleta de dados, a exportação e os diagnósticos. Mantém o preset rápido, os comandos da lente, as esperas e as regras de segurança do AF. Ainda requer compilação Legacy e teste na 600D 1.0.2.
 
 ## Antes de mexer na câmera
