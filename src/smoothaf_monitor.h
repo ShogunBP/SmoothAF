@@ -928,7 +928,7 @@ static inline uint32_t smoothaf_vlog_af_episode_command_limit(
                              : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT));
     uint32_t probe = af->auto_probe_enabled ? SMOOTHAF_AUTO_MAX_COMMANDS : 0;
     uint32_t recovery = af->recovery_reserved_commands
-                      ? SMOOTHAF_RECOVERY_MAX_COMMANDS : 0;
+                      ? (uint32_t)af->recovery.budget : 0;
     uint32_t total = algorithm + probe + recovery;
     return total <= SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS
          ? total : SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS;
@@ -955,7 +955,7 @@ static inline uint32_t smoothaf_vlog_af_session_command_limit_for(
                          ? (uint32_t)af->episode_limit
                          : SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT));
     if (auto_probe_enabled) limit += SMOOTHAF_AUTO_MAX_COMMANDS;
-    if (af->recovery_reserved_commands) limit += SMOOTHAF_RECOVERY_MAX_COMMANDS;
+    if (af->recovery_reserved_commands) limit += af->recovery.budget;
     return limit <= SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS
          ? limit : SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS;
 }

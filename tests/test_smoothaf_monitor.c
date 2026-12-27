@@ -1331,94 +1331,22 @@ static void test_high_best_low_final_score(void)
 }
 
 /* 6. BEST_RECOVERED with photometrically bad return */
-static void test_best_recovered_bad_return(void)
+static void run_recovery_return(int good)
 {
-    struct smoothaf_recovery recovery;
-    smoothaf_recovery_init(&recovery);
-    smoothaf_recovery_begin(&recovery, 100, 1);
-
-    /* COARSE: move to +3, but best stays at initial position (score 500) */
-    smoothaf_recovery_next(&recovery, NULL, NULL);
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 50);  /* low score at +3, best remains at 0 */
-
-    /* BRACKET 1: move to 0 (initial position has best score) */
-    smoothaf_recovery_next(&recovery, NULL, NULL);
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 500);  /* best = 500 at position 0 */
-
-    /* BRACKET 2: move to -3 */
-    smoothaf_recovery_next(&recovery, NULL, NULL);
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 400);
-
-    /* FINE: extend the opposite bracket by two units. */
-    smoothaf_recovery_next(&recovery, NULL, NULL);
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 400);
-
-    /* Return from -5 via -2. One physical command cannot span five. */
-    CHECK(smoothaf_recovery_next(&recovery, NULL, NULL) && recovery.next_step == 3,
-          "return begins with a coarse step");
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 400);
-
-    /* RETURN: move to best_position (0) */
-    smoothaf_recovery_next(&recovery, NULL, NULL);
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 400);  /* last_score = 400 at best_position */
-
-    /* RETURN: complete evaluation */
-    smoothaf_recovery_next(&recovery, NULL, NULL);  /* returns 0, completes */
-
-    CHECK(recovery.phase == SMOOTHAF_RECOVERY_COMPLETE,
-          "recovery completes");
-    CHECK(recovery.result == SMOOTHAF_RECOVERY_BEST_NOT_RECOVERED,
-          "photometrically bad return yields BEST_NOT_RECOVERED");
+    struct smoothaf_recovery r;
+    smoothaf_recovery_begin(&r,100,1);
+    int d,step;
+    while (smoothaf_recovery_next(&r,&d,&step)) {
+        smoothaf_recovery_commit_move(&r);
+        int score=r.position==3 ? (r.phase==SMOOTHAF_RECOVERY_COARSE ? 500 : good?490:400) : 100;
+        smoothaf_recovery_on_score(&r,score);
+    }
+    CHECK(r.phase==SMOOTHAF_RECOVERY_COMPLETE, "recovery completes");
+    CHECK(r.result==(good?SMOOTHAF_RECOVERY_BEST_RECOVERED:SMOOTHAF_RECOVERY_BEST_NOT_RECOVERED),
+          "return score must verify peak");
 }
-
-/* 7. BEST_RECOVERED with confirmed return */
-static void test_best_recovered_confirmed_return(void)
-{
-    struct smoothaf_recovery recovery;
-    smoothaf_recovery_init(&recovery);
-    smoothaf_recovery_begin(&recovery, 100, 1);
-
-    smoothaf_recovery_next(&recovery, NULL, NULL);
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 50);
-
-    smoothaf_recovery_next(&recovery, NULL, NULL);
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 500);
-
-    smoothaf_recovery_next(&recovery, NULL, NULL);
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 400);
-
-    /* FINE: extend the opposite bracket by two units. */
-    smoothaf_recovery_next(&recovery, NULL, NULL);
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 400);
-
-    /* Return from -5 via -2. One physical command cannot span five. */
-    CHECK(smoothaf_recovery_next(&recovery, NULL, NULL) && recovery.next_step == 3,
-          "return begins with a coarse step");
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 400);
-
-    /* RETURN: move to best_position with good return score */
-    smoothaf_recovery_next(&recovery, NULL, NULL);
-    smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 490);  /* last_score = 490 at best_position */
-
-    smoothaf_recovery_next(&recovery, NULL, NULL);  /* completes */
-
-    CHECK(recovery.phase == SMOOTHAF_RECOVERY_COMPLETE,
-          "recovery completes");
-    CHECK(recovery.result == SMOOTHAF_RECOVERY_BEST_RECOVERED,
-          "photometrically confirmed return yields BEST_RECOVERED");
-}
+static void test_best_recovered_bad_return(void) { run_recovery_return(0); }
+static void test_best_recovered_confirmed_return(void) { run_recovery_return(1); }
 
 /* 8. Initial acquisition failure */
 static void test_initial_acquisition_failure(void)
@@ -1831,7 +1759,7 @@ static void test_command_budgets_and_deadline(void)
         smoothaf_vlog_af_reserve_recovery(&af, 1);
         CHECK(smoothaf_vlog_af_episode_command_limit(&af) ==
                   (uint32_t)(limits[i] + SMOOTHAF_AUTO_MAX_COMMANDS +
-                             SMOOTHAF_RECOVERY_MAX_COMMANDS),
+                             SMOOTHAF_RECOVERY_FAST_COMMANDS),
               "reserved recovery allowance is counted in the physical budget");
     }
 
@@ -2249,7 +2177,7 @@ int main(void)
     af.auto_probe_done = 1;
     af.recovery_reserved_commands = 1;
     CHECK(smoothaf_vlog_af_commands_available(&af) ==
-              SMOOTHAF_AUTO_MAX_COMMANDS + SMOOTHAF_RECOVERY_MAX_COMMANDS,
+              SMOOTHAF_AUTO_MAX_COMMANDS + SMOOTHAF_RECOVERY_FAST_COMMANDS,
           "AUTO completion retains the composed recovery allowance");
     af.recovery_reserved_commands = 0;
     af.auto_probe_enabled = 0;
@@ -2321,7 +2249,7 @@ int main(void)
     CHECK(SMOOTHAF_VLOG_AF_MAX_COMMANDS == 16 &&
           SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS ==
               (16 + SMOOTHAF_AUTO_MAX_COMMANDS + SMOOTHAF_RECOVERY_MAX_COMMANDS) &&
-          SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS == 28 &&
+          SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS == 32 &&
           SMOOTHAF_VLOG_AF_MAX_REVERSALS == 1,
           "local search supports bounded one-to-sixteen command budgets plus AUTO/recovery reservations");
     CHECK(af.post_move_score == 1100 && af.score_delta == 100,

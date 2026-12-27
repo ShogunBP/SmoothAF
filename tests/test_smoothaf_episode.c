@@ -626,7 +626,7 @@ static void test_budget_normalization_and_ceiling(void)
     const int budgets[] = { 1, 2, 3, 4, 8, 16 };
     size_t i;
     CHECK(SMOOTHAF_VLOG_AF_MAX_COMMANDS == 16 &&
-          SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS == 28,
+          SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS == 32,
           "composed command ceiling is 16 plus 4 AUTO plus 8 recovery");
     for (i = 0; i < sizeof(budgets) / sizeof(budgets[0]); ++i)
     {
@@ -1077,7 +1077,7 @@ static void test_recovery_with_physical_trace(void)
           "recovery physical commands remain bounded");
     CHECK(sim.af.recovery_reserved_commands &&
           smoothaf_vlog_af_episode_command_limit(&sim.af) ==
-              12 + SMOOTHAF_RECOVERY_MAX_COMMANDS,
+              12 + SMOOTHAF_RECOVERY_FAST_COMMANDS,
           "completed recovery remains accounted in the composed episode ceiling");
     smoothaf_vlog_af_stop(&sim.af);
     CHECK(!sim.af.recovery_reserved_commands,

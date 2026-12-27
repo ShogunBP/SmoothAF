@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — Cinematic AF and progressive recovery
+
+- Add Step-2-only Cinematic profile and independently selectable OFF/Fast/Cinematic Far Focus for Smart and Classic.
+- Gate distant recovery on actual low score or severe loss, keep direction on improvement, reserve and verify return to the estimated peak.
+- Learn Background captures the starting plane first and retains complete planes on an ambiguous lens rejection without retrying the motor. Improve background matching under exposure drift and target persistence.
+- Extend menu simulator, contextual hints and log diagnostics. Host tests only; physical and ARM validation remain pending.
+
 ## SmoothAF v0.8.0-beta.1 — Experimental pre-release
 
 - Prepared the public source tree for the v0.8.0-beta.1 pre-release without publishing private Legacy dependencies, camera symbols, local logs or historical build artifacts.

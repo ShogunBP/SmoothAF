@@ -5,23 +5,25 @@
 int main(void)
 {
     /* Golden values from the approved HTML, in Vlog/Subject/Movement/Static,
-       Stable/Balanced/Fast order, Normal then Low Light. */
-    static const int hold[4][3][2] = {
-        {{30,33},{22,25},{14,17}}, {{22,25},{15,18},{12,15}},
-        {{20,23},{13,16},{10,13}}, {{26,29},{19,22},{16,19}}
+       Stable/Balanced/Fast/Cinematic order, Normal then Low Light. */
+    static const int hold[4][4][2] = {
+        {{30,33},{22,25},{14,17},{25,28}}, {{22,25},{15,18},{12,15},{25,28}},
+        {{20,23},{13,16},{10,13},{25,28}}, {{26,29},{19,22},{16,19},{25,28}}
     };
     int count = 0;
-    for (int s=0; s<4; s++) for (int r=0; r<3; r++) for (int l=0; l<2; l++) {
+    for (int s=0; s<4; s++) for (int r=0; r<4; r++) for (int l=0; l<2; l++) {
         struct smoothaf_preset p = smoothaf_preset_values(s,r,l);
-        assert(p.peak == (r==0 ? 7 : r==1 ? 5 : 4));
+        assert(p.peak == (r==0 ? 7 : r==2 ? 4 : 5));
         assert(p.loss == hold[s][r][l]);
         assert(p.travel == (s==2 ? 5 : 4));
         assert(p.budget == (s==2 ? 10 : 8));
         assert(p.low_light == l);
+        assert(p.max_step==(r==3?2:3));
+        assert(p.far_mode==(r==3||(!r&&!s)?2:1));
         count++;
     }
     struct smoothaf_preset p = smoothaf_preset_values(-1,99,0);
     assert(p.peak == 7 && p.loss == 30);
-    printf("SmoothAF preset matrix: %d/24 PASS\n",count);
+    printf("SmoothAF preset matrix: %d/32 PASS\n",count);
     return 0;
 }

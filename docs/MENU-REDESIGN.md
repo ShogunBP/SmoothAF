@@ -16,7 +16,7 @@ Este documento descreve alterações de fonte e validações de software; não c
 | Advanced | Todos os grupos anteriores, incluindo Classic, testes, timing e diagnósticos | 11/11; Menu Mode fica imediatamente antes de Monitoring (protótipo: depois), para compartilhar a entrada entre os modos |
 | Presets antigos | Removidos Smart Preset e Tracking Preset das entradas de menu | Classic continua selecionável/configurável em Advanced |
 | Preset principal | Vlog / Subject / Movement / Static | Aplicação em C a partir do cenário escolhido |
-| AF Profile | Stable / Balanced / Fast | Independente do cenário |
+| AF Profile | Stable / Balanced / Fast / Cinematic | Independente do cenário |
 | Lighting | Normal / Low Light | Independente; altera métrica, Edge Assist e HOLD Loss; não há detecção facial |
 | Monitoring | OFF → MONITOR ON → AF ACTIVE → OFF | Primeiro mede, segundo autoriza AF, terceiro encerra monitor; AF Mode OFF continua passivo; STOP permanece disponível |
 | Gravação | REC inicia AF em AUTO com Enable ON e permissão aplicável; monitor passivo já existente pode ser usado, e fim de REC não encerra esse monitor | Simulação do caminho de autorização/ownership; sem teste de firmware |
@@ -38,7 +38,11 @@ Valores iguais aos do HTML aprovado; são pontos de partida experimentais, não 
 | Movement | 20 / 23% | 13 / 16% | 10 / 13% | 5 | 10 |
 | Static | 26 / 29% | 19 / 22% | 16 / 19% | 4 | 8 |
 
-As células de perfil acima representam HOLD Loss. Peak Tolerance: Stable 7%, Balanced 5%, Fast 4%. Normal usa Laplacian e Edge Assist OFF. Low Light usa SAD e Edge Assist ON. Todos usam Smart, AUTO, Active Continuous, direção AUTO, Spike Filter ON, Far Focus AUTO, intervalo 50 ms e janela pós-movimento 50 ms. O limite físico é Step 3; Medium 3, Fine 2. Extreme Travel 4/5 é deslocamento lógico; não equivale a um novo comando físico. O cooldown existente e as proteções do algoritmo permanecem.
+As células de perfil acima representam HOLD Loss. Peak Tolerance: Stable 7%, Balanced 5%, Fast 4%. Normal usa Laplacian e Edge Assist OFF. Low Light usa SAD e Edge Assist ON. Na matriz original, todos usavam Smart, AUTO, Active Continuous, direção AUTO, Spike Filter ON, Far Focus AUTO, intervalo 50 ms e janela pós-movimento 50 ms. O limite físico é Step 3; Medium 3, Fine 2. Extreme Travel 4/5 é deslocamento lógico; não equivale a um novo comando físico. O cooldown existente e as proteções do algoritmo permanecem.
+
+### Perfil Cinematic (extensão posterior)
+
+São 32 combinações (4 cenários × 4 perfis × 2 iluminações). Cinematic: Max/Medium/Fine Step 2, Peak 5%, HOLD 25% Normal / 28% Low Light, Far Focus Cinematic. Vlog Stable: Far Cinematic, os demais perfis anteriores: Far Fast. As escolhas OFF/Fast/Cinematic também aparecem em Advanced Smart e Classic. O HTML gerado usa a mesma matriz; o modelo local de simulação não reproduz o motor.
 
 ## Validação
 

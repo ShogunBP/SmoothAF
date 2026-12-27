@@ -51,21 +51,18 @@ int main(void)
           "recovery must start with a bounded coarse move");
     smoothaf_recovery_commit_move(&recovery);
     smoothaf_recovery_on_score(&recovery, 200);
-    CHECK(recovery.phase == SMOOTHAF_RECOVERY_BRACKET,
-          "recovery must enter bracket phase");
+    CHECK(recovery.phase == SMOOTHAF_RECOVERY_COARSE,
+          "recovery follows improving direction");
     CHECK(smoothaf_recovery_next(&recovery, &direction, &step) &&
-          direction == 1 && step == SMOOTHAF_RECOVERY_COARSE_STEP,
-          "recovery must issue a bounded return-to-origin command");
+          direction == -1 && step == 3, "no unnecessary reversal");
     smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 180);
+    smoothaf_recovery_on_score(&recovery, 150);
     CHECK(smoothaf_recovery_next(&recovery, &direction, &step) &&
-          direction == 1 && step == SMOOTHAF_RECOVERY_COARSE_STEP,
-          "recovery must probe the opposite bracket side");
+          direction == 1 && step == 3, "return to best");
     smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 170);
+    smoothaf_recovery_on_score(&recovery, 200);
     CHECK(smoothaf_recovery_next(&recovery, &direction, &step) &&
-          step == SMOOTHAF_RECOVERY_FINE_STEP,
-          "recovery must issue a bounded fine probe");
+          step == 2, "fine probe from coarse best");
     smoothaf_recovery_cancel(&recovery);
     CHECK(recovery.phase == SMOOTHAF_RECOVERY_ABORTED &&
           recovery.result == SMOOTHAF_RECOVERY_CANCELLED,

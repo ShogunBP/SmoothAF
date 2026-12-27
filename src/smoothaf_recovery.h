@@ -8,7 +8,11 @@
  * lens command and image sample.  It never sweeps without a command budget. */
 #define SMOOTHAF_RECOVERY_COARSE_STEP 3
 #define SMOOTHAF_RECOVERY_FINE_STEP   2
-#define SMOOTHAF_RECOVERY_MAX_COMMANDS 8
+#define SMOOTHAF_RECOVERY_FAST_COMMANDS 8
+#define SMOOTHAF_RECOVERY_MAX_COMMANDS 12
+#define SMOOTHAF_FAR_OFF 0
+#define SMOOTHAF_FAR_FAST 1
+#define SMOOTHAF_FAR_CINEMATIC 2
 #define SMOOTHAF_RECOVERY_TRIGGER_SCORE (SMOOTHAF_MIN_SCORE * 4)
 
 enum smoothaf_recovery_phase
@@ -70,7 +74,7 @@ struct smoothaf_recovery
     int next_direction;
     int next_step;
     int target;
-    int sequence;
+    int mode, budget, reversed, flat_count, reverse_after_return, return_step;
     int commands;
     int last_score;
     int last_score_position;
@@ -90,7 +94,10 @@ static inline void smoothaf_recovery_init(struct smoothaf_recovery *recovery)
     recovery->next_direction = 1;
     recovery->next_step = SMOOTHAF_RECOVERY_COARSE_STEP;
     recovery->target = 0;
-    recovery->sequence = 0;
+    recovery->mode = SMOOTHAF_FAR_FAST;
+    recovery->budget = SMOOTHAF_RECOVERY_FAST_COMMANDS;
+    recovery->reversed = recovery->flat_count = recovery->reverse_after_return = 0;
+    recovery->return_step = 3;
     recovery->commands = 0;
     recovery->last_score = 0;
     recovery->last_score_position = 0;
@@ -103,152 +110,164 @@ static inline int smoothaf_recovery_should_start(int enabled, int score)
            score < SMOOTHAF_RECOVERY_TRIGGER_SCORE;
 }
 
-static inline void smoothaf_recovery_begin(struct smoothaf_recovery *recovery,
-                                           int initial_score, int direction)
+/* Fast uses 3 then a reversible fine probe. Cinematic uses only 2.
+ * Preserve old persisted OFF/ON values (0/1). */
+static inline int smoothaf_far_normalize(int mode)
 {
-    smoothaf_recovery_init(recovery);
-    recovery->phase = SMOOTHAF_RECOVERY_COARSE;
-    recovery->initial_score = initial_score;
-    recovery->best_score = initial_score;
-    recovery->direction = direction < 0 ? -1 : 1;
-    recovery->next_direction = recovery->direction;
-    recovery->next_step = SMOOTHAF_RECOVERY_COARSE_STEP;
-    recovery->target = recovery->direction * SMOOTHAF_RECOVERY_COARSE_STEP;
+    return mode >= 0 && mode <= SMOOTHAF_FAR_CINEMATIC ? mode : SMOOTHAF_FAR_OFF;
 }
 
-static inline int smoothaf_recovery_next(struct smoothaf_recovery *recovery,
-                                         int *direction, int *step)
+static inline int smoothaf_far_effective(int mode, int floor, int ceiling)
 {
-    int delta;
-    if (recovery->phase == SMOOTHAF_RECOVERY_COMPLETE ||
-        recovery->phase == SMOOTHAF_RECOVERY_ABORTED ||
-        recovery->commands >= SMOOTHAF_RECOVERY_MAX_COMMANDS)
-    {
-        if (recovery->commands >= SMOOTHAF_RECOVERY_MAX_COMMANDS &&
-            recovery->phase != SMOOTHAF_RECOVERY_COMPLETE)
-        {
-            recovery->phase = SMOOTHAF_RECOVERY_ABORTED;
-            recovery->result = SMOOTHAF_RECOVERY_LIMIT;
-        }
+    if (floor != 2) return SMOOTHAF_FAR_OFF;
+    return mode == SMOOTHAF_FAR_FAST && ceiling == 3 ? mode :
+           mode == SMOOTHAF_FAR_CINEMATIC && ceiling >= 2 ? mode : SMOOTHAF_FAR_OFF;
+}
+
+/* An unsuccessful local search alone does not establish severe defocus.
+ * A reference is comparable only on its original ROI, metric and exposure. */
+static inline int smoothaf_far_reason(int mode, int score, int ref, int valid_ref,
+                                     int loss, int blurred, int retry, int uncertain)
+{
+    if (!mode || score < 0 || uncertain) return 0;
+    if (valid_ref && ref > 0) {
+        if ((int64_t)score*100 >= (int64_t)ref*(100-loss)) return 0;
+        return (blurred || retry) && (int64_t)score*2 < ref ? 2 : 0;
+    }
+    return smoothaf_recovery_should_start(mode, score) ? 1 : 0;
+}
+
+static inline void smoothaf_recovery_begin_mode(struct smoothaf_recovery *r,
+                                                int initial_score, int direction, int mode)
+{
+    smoothaf_recovery_init(r);
+    r->mode = mode == SMOOTHAF_FAR_CINEMATIC ? mode : SMOOTHAF_FAR_FAST;
+    r->budget = r->mode == SMOOTHAF_FAR_CINEMATIC ?
+        SMOOTHAF_RECOVERY_MAX_COMMANDS : SMOOTHAF_RECOVERY_FAST_COMMANDS;
+    r->return_step = r->mode == SMOOTHAF_FAR_CINEMATIC ? 2 : 3;
+    r->phase = SMOOTHAF_RECOVERY_COARSE;
+    r->initial_score = r->best_score = initial_score;
+    r->direction = direction < 0 ? -1 : 1;
+    r->target = r->direction * r->return_step;
+}
+
+static inline void smoothaf_recovery_begin(struct smoothaf_recovery *r,
+                                           int initial_score, int direction)
+{
+    smoothaf_recovery_begin_mode(r, initial_score, direction, SMOOTHAF_FAR_FAST);
+}
+
+static inline int smoothaf_recovery_finish(struct smoothaf_recovery *r, int score)
+{
+    int db = smoothaf_deadband(r->best_score);
+    r->phase = SMOOTHAF_RECOVERY_COMPLETE;
+    r->result = r->best_score > r->initial_score + db &&
+                r->position == r->best_position && score + db >= r->best_score
+              ? SMOOTHAF_RECOVERY_BEST_RECOVERED : SMOOTHAF_RECOVERY_BEST_NOT_RECOVERED;
+    return 0;
+}
+
+static inline int smoothaf_recovery_next(struct smoothaf_recovery *r, int *direction, int *step)
+{
+    int delta = r->target - r->position;
+    if (r->phase == SMOOTHAF_RECOVERY_IDLE || r->phase == SMOOTHAF_RECOVERY_COMPLETE ||
+        r->phase == SMOOTHAF_RECOVERY_ABORTED) return 0;
+    int unit = r->phase == SMOOTHAF_RECOVERY_FINE ? 2 : r->return_step;
+    if (!delta || smoothaf_abs(delta) % unit || r->commands >= r->budget) {
+        r->phase = SMOOTHAF_RECOVERY_ABORTED;
+        r->result = SMOOTHAF_RECOVERY_LIMIT;
         return 0;
     }
-    delta = recovery->target - recovery->position;
-    if (delta == 0)
-    {
-        if (recovery->phase == SMOOTHAF_RECOVERY_RETURN)
-        {
-            int db = smoothaf_deadband(recovery->best_score);
-            recovery->phase = SMOOTHAF_RECOVERY_COMPLETE;
-            recovery->result = recovery->best_score >
-                               recovery->initial_score + db
-                             ? SMOOTHAF_RECOVERY_BEST_RECOVERED
-                             : SMOOTHAF_RECOVERY_BEST_NOT_RECOVERED;
-        }
-        return 0;
-    }
-    if (delta > 0)
-    {
-        recovery->next_direction = 1;
-        recovery->next_step = delta >
-                              (recovery->phase == SMOOTHAF_RECOVERY_FINE
-                               ? SMOOTHAF_RECOVERY_FINE_STEP
-                               : SMOOTHAF_RECOVERY_COARSE_STEP)
-                            ? (recovery->phase == SMOOTHAF_RECOVERY_FINE
-                               ? SMOOTHAF_RECOVERY_FINE_STEP
-                               : SMOOTHAF_RECOVERY_COARSE_STEP) : delta;
-    }
-    else
-    {
-        recovery->next_direction = -1;
-        recovery->next_step = -delta >
-                              (recovery->phase == SMOOTHAF_RECOVERY_FINE
-                               ? SMOOTHAF_RECOVERY_FINE_STEP
-                               : SMOOTHAF_RECOVERY_COARSE_STEP)
-                            ? (recovery->phase == SMOOTHAF_RECOVERY_FINE
-                               ? SMOOTHAF_RECOVERY_FINE_STEP
-                               : SMOOTHAF_RECOVERY_COARSE_STEP) : -delta;
-    }
-    /* Split a four-unit return into 2+2. Never leave a one-unit tail. */
-    if (delta == 4 || delta == -4) recovery->next_step = 2;
-    if (direction) *direction = recovery->next_direction;
-    if (step) *step = recovery->next_step;
-    recovery->pending_position = recovery->position +
-                                 recovery->next_direction * recovery->next_step;
-    recovery->commands++;
+    r->next_step = unit;
+    r->next_direction = delta < 0 ? -1 : 1;
+    if (direction) *direction = r->next_direction;
+    if (step) *step = unit;
+    r->pending_position = r->position + r->next_direction * unit;
+    r->commands++;
     return 1;
 }
 
-static inline void smoothaf_recovery_commit_move(
-    struct smoothaf_recovery *recovery)
+static inline void smoothaf_recovery_commit_move(struct smoothaf_recovery *r)
 {
-    recovery->position = recovery->pending_position;
+    r->position = r->pending_position;
 }
 
-static inline int smoothaf_recovery_on_score(struct smoothaf_recovery *recovery,
-                                             int score)
+static inline int smoothaf_recovery_refine(struct smoothaf_recovery *r, int score)
 {
-    int db = smoothaf_deadband(recovery->best_score);
-    recovery->last_score = score;
-    recovery->last_score_position = recovery->position;
-    recovery->last_score_valid = 1;
-    if (score > recovery->best_score + db)
-    {
-        recovery->best_score = score;
-        recovery->best_position = recovery->position;
-    }
-    if (recovery->phase == SMOOTHAF_RECOVERY_COARSE)
-    {
-        recovery->sequence++;
-        recovery->target = 0;
-        recovery->phase = SMOOTHAF_RECOVERY_BRACKET;
+    /* The fine probe is relative to a confirmed coarse peak. Two commands
+     * are reserved so even a worse probe can be undone without Step 1. */
+    if (r->mode == SMOOTHAF_FAR_FAST && r->budget-r->commands >= 2 &&
+        r->best_score > r->initial_score + smoothaf_deadband(r->initial_score) &&
+        score + smoothaf_deadband(r->best_score) >= r->best_score) {
+        r->phase = SMOOTHAF_RECOVERY_FINE;
+        r->target = r->position + r->direction*2;
         return 1;
     }
-    if (recovery->phase == SMOOTHAF_RECOVERY_BRACKET)
-    {
-        recovery->sequence++;
-        if (recovery->sequence == 2)
-        {
-            recovery->target = -recovery->direction * SMOOTHAF_RECOVERY_COARSE_STEP;
-            return 1;
+    return smoothaf_recovery_finish(r, score);
+}
+
+static inline int smoothaf_recovery_on_score(struct smoothaf_recovery *r, int score)
+{
+    int db = smoothaf_deadband(r->best_score);
+    int improved = score > r->best_score + db;
+    r->last_score = score;
+    r->last_score_position = r->position;
+    r->last_score_valid = 1;
+    if (r->phase == SMOOTHAF_RECOVERY_FINE) {
+        if (improved) {
+            r->best_score = score; r->best_position = r->position;
+            return smoothaf_recovery_finish(r, score);
         }
-        recovery->target = recovery->position - recovery->direction * SMOOTHAF_RECOVERY_FINE_STEP;
-        recovery->phase = SMOOTHAF_RECOVERY_FINE;
-        recovery->next_step = SMOOTHAF_RECOVERY_FINE_STEP;
+        r->phase = SMOOTHAF_RECOVERY_RETURN;
+        r->return_step = 2;
+        r->target = r->best_position;
         return 1;
     }
-    if (recovery->phase == SMOOTHAF_RECOVERY_FINE)
-    {
-        recovery->sequence++;
-        recovery->target = recovery->best_position;
-        recovery->phase = SMOOTHAF_RECOVERY_RETURN;
-        /* The fine sample can itself be the best. Finish on that frame,
-         * without asking the adapter for a zero-distance command. */
-        if (recovery->position != recovery->target) return 1;
-    }
-    if (recovery->phase == SMOOTHAF_RECOVERY_RETURN)
-    {
-        if (recovery->position != recovery->best_position)
-        {
-            recovery->target = recovery->best_position;
+    if (r->phase == SMOOTHAF_RECOVERY_RETURN || r->phase == SMOOTHAF_RECOVERY_BRACKET) {
+        if (r->position != r->target) return 1;
+        if (improved) { r->best_score=score; r->best_position=r->position; }
+        if (r->reverse_after_return && r->commands+2 <= r->budget &&
+            r->best_position == 0 && r->best_score <= r->initial_score + smoothaf_deadband(r->initial_score)) {
+            r->reverse_after_return=0; r->reversed=1; r->flat_count=0;
+            r->direction=-r->direction;
+            r->phase=SMOOTHAF_RECOVERY_COARSE;
+            r->target=r->position+r->direction*r->return_step;
             return 1;
         }
-        /* Position equality proves only that the commanded return reached the
-         * estimated best coordinate.  The score at that coordinate must also
-         * still be representative of the historical peak before recovery can
-         * be reported as successful. */
-        recovery->phase = SMOOTHAF_RECOVERY_COMPLETE;
-        recovery->result = recovery->best_score >
-                           recovery->initial_score + db &&
-                           recovery->last_score_valid &&
-                           recovery->last_score_position == recovery->best_position &&
-                           recovery->last_score + db >= recovery->best_score
-                         ? SMOOTHAF_RECOVERY_BEST_RECOVERED
-                         : SMOOTHAF_RECOVERY_BEST_NOT_RECOVERED;
-        return 0;
+        if (r->return_step==2 || r->phase==SMOOTHAF_RECOVERY_BRACKET)
+            return smoothaf_recovery_finish(r, score);
+        return smoothaf_recovery_refine(r, score);
     }
-    recovery->phase = SMOOTHAF_RECOVERY_ABORTED;
-    recovery->result = SMOOTHAF_RECOVERY_LIMIT;
-    return 0;
+    if (r->phase != SMOOTHAF_RECOVERY_COARSE) return 0;
+    if (improved) {
+        r->best_score=score; r->best_position=r->position; r->flat_count=0;
+    } else r->flat_count++;
+    int next=r->position+r->direction*r->return_step;
+    int return_cost=smoothaf_abs(next-r->best_position)/r->return_step;
+    /* Walk uphill instead of always sweeping both sides. In the flat,
+     * severely blurred zone allow two Fast / three Cinematic probes.
+     * Never consume the commands needed to return to the measured best. */
+    int flat_limit=r->mode==SMOOTHAF_FAR_CINEMATIC ? 3 : 2;
+    if ((improved || (r->best_position==0 && score+db>=r->best_score &&
+                      r->flat_count<flat_limit)) &&
+        r->commands+1+return_cost <= r->budget) {
+        r->target=next;
+        return 1;
+    }
+    r->reverse_after_return=!r->reversed && r->best_position==0;
+    if (r->position==r->best_position) {
+        /* Still climbing when the budget runs out: do not claim a peak.
+         * Retain the best current position and let normal AF reassess. */
+        if (improved && r->commands+1+return_cost>r->budget) {
+            r->phase=SMOOTHAF_RECOVERY_COMPLETE;
+            r->result=SMOOTHAF_RECOVERY_LIMIT;
+            return 0;
+        }
+        return smoothaf_recovery_refine(r, score);
+    }
+    r->phase=r->reverse_after_return ? SMOOTHAF_RECOVERY_BRACKET : SMOOTHAF_RECOVERY_RETURN;
+    r->target=r->best_position;
+    return 1;
 }
 
 static inline void smoothaf_recovery_cancel(struct smoothaf_recovery *recovery)

@@ -223,7 +223,7 @@ static CONFIG_INT("smoothaf.profile", smoothaf_profile, 0);
 static CONFIG_INT("smoothaf.lighting", smoothaf_lighting, 0);
 static CONFIG_INT("smoothaf.profile_initialized", smoothaf_profile_initialized, 0);
 static const char *const smoothaf_scenario_names[] = {"Vlog", "Subject", "Movement", "Static"};
-static const char *const smoothaf_profile_names[] = {"Stable", "Balanced", "Fast"};
+static const char *const smoothaf_profile_names[] = {"Stable", "Balanced", "Fast", "Cinematic"};
 static const char *const smoothaf_lighting_names[] = {"Normal", "Low Light"};
 enum smoothaf_save_state {
     SMOOTHAF_SAVE_IDLE, SMOOTHAF_SAVE_SAVING, SMOOTHAF_SAVE_SAVED, SMOOTHAF_SAVE_ERROR,
@@ -1389,6 +1389,10 @@ static void smoothaf_log_preset(void)
             SMOOTHAF_PERSIST_LOG_PRESET, (uint16_t)smoothaf_af_episode_id, payload);
         smoothaf_persist_log_record(&smoothaf_persist_log, (uint32_t)get_ms_clock(),
             SMOOTHAF_PERSIST_LOG_PRESET_CONTEXT, (uint16_t)smoothaf_af_episode_id, context);
+        int32_t background[6]={smoothaf_bg_use,smoothaf_scan_status,smoothaf_scene.count,
+            smoothaf_scan_total,smoothaf_scene.width,smoothaf_scene.height};
+        smoothaf_persist_log_record(&smoothaf_persist_log,(uint32_t)get_ms_clock(),
+            SMOOTHAF_PERSIST_LOG_BACKGROUND_SCAN,(uint16_t)smoothaf_af_episode_id,background);
     }
 }
 
@@ -1925,8 +1929,7 @@ static void smoothaf_vlog_configure_adaptive_episode(int blur_confirmed,
     af->step_ceiling = ceiling;
     af->peak_pct = adaptive_enabled ? smoothaf_smart_peak : smoothaf_classic_peak;
     if (af->peak_pct < 1 || af->peak_pct > 10) af->peak_pct = 5;
-    af->far_enabled = (adaptive_enabled ? smoothaf_smart_far : smoothaf_far_focus_recovery)
-                      && ceiling == 3 && floor == 2;
+    af->far_enabled = smoothaf_far_effective(adaptive_enabled ? smoothaf_smart_far : smoothaf_far_focus_recovery, floor, ceiling);
     smoothaf_monitor.loss_pct = af->continuous_armed
         ? (loss >= 10 && loss <= 40 ? loss : 15) : 0;
     if (adaptive_enabled)
@@ -2481,7 +2484,7 @@ static void smoothaf_decision(int type, int a, int b, int c, int d, int e, int f
 
 static int smoothaf_vlog_profile(void)
 {
-    return smoothaf_profile_initialized && !smoothaf_scenario &&
+    return smoothaf_profile_initialized && (!smoothaf_scenario || smoothaf_profile==3) &&
         smoothaf_vlog_adaptive_enabled() && smoothaf_vlog_algorithm==SMOOTHAF_ALGORITHM_CURRENT_VLOG
         ? smoothaf_profile : 2;
 }
@@ -2528,7 +2531,8 @@ static int smoothaf_scene_measure(struct smoothaf_measurement_frame *f, int metr
         smoothaf_decision(SMOOTHAF_PERSIST_LOG_ROI_CHANGE,old_side,smoothaf_monitor.roi_side,
                           view.x,view.y,-1,0);
     if (previous!=use || (use && last!=s->target)) {
-        smoothaf_scene_changed=1;
+        smoothaf_scene_changed=previous==use && use && last>=0 && view.target>=0 &&
+            smoothaf_abs(last%9-view.target%9)+smoothaf_abs(last/9-view.target/9)==1 ? 2 : 1;
         smoothaf_decision(SMOOTHAF_PERSIST_LOG_ROI_CHANGE,last,view.target,view.x,view.y,s->matched,s->similarity);
     }
     if (smoothaf_focus_map==2 && smoothaf_overlay_enabled) saf_edges(f,&view,metric);
@@ -3260,9 +3264,9 @@ static void smoothaf_tracking_preset_apply(void)
     smoothaf_vlog_metric = p.low_light ? SMOOTHAF_METRIC_SAD : SMOOTHAF_METRIC_LAPLACIAN;
     smoothaf_smart_peak = p.peak;
     smoothaf_smart_loss = p.loss;
-    smoothaf_smart_far = 1;
+    smoothaf_smart_far = p.far_mode;
     smoothaf_extreme_step = p.travel;
-    smoothaf_smart_max = smoothaf_medium_step = 3;
+    smoothaf_smart_max = smoothaf_medium_step = p.max_step;
     smoothaf_fine_step = 2;
     smoothaf_adaptive_budget = p.budget;
     smoothaf_edge_assist = p.low_light;
@@ -3354,12 +3358,14 @@ static void smoothaf_monitor_task(void)
     int passive_measurement_result;
     int acquire_continuous;
     struct saf_guard guard={0};
-    int cancelled_blur=0, last_match=-1;
+    int cancelled_blur=0, last_match=-1, far_logged=-1, far_preferred=0, far_epoch=-1;
+    uint32_t last_match_ms=0;
     smoothaf_scene_active=smoothaf_scene_lost=smoothaf_scene_changed=smoothaf_bg_hold=0;
     smoothaf_scene.target=-1;
     smoothaf_scene.prior_size=0;
     smoothaf_scene.have_previous=smoothaf_scene.streak=smoothaf_scene.product=smoothaf_scene.occupied=0;
     smoothaf_scene.missing=1;
+    smoothaf_scene.missing_streak=0;
     int previous_tracking = SMOOTHAF_TRACK_OTHER;
     int origin_peak;
     struct smoothaf_monitor_sample sample;
@@ -3490,18 +3496,24 @@ static void smoothaf_monitor_task(void)
             continue;
         }
         if (valid && smoothaf_scene_changed) {
+            int comparable=smoothaf_scene_changed==2 &&
+                smoothaf_monitor.reference_state==SMOOTHAF_MONITOR_REF_VALID &&
+                !smoothaf_monitor_lighting_changed(&smoothaf_monitor,mean) &&
+                (int64_t)score*100 >= (int64_t)smoothaf_monitor.reference*(100-smoothaf_monitor.loss_pct) &&
+                (int64_t)score*100 <= (int64_t)smoothaf_monitor.reference*(100+smoothaf_monitor.loss_pct);
             smoothaf_scene_changed=0;
-            smoothaf_monitor_invalidate_reference(&smoothaf_monitor);
+            if (!comparable) smoothaf_monitor_invalidate_reference(&smoothaf_monitor);
             smoothaf_monitor.quiet_score=0;
             guard=(struct saf_guard){0};
+            far_preferred=0;
             smoothaf_vlog_af.neutral_limit_streak=0;
         }
         if (valid && smoothaf_scene_active) {
-            int missing=smoothaf_scene.missing || smoothaf_scene.matched<0 ||
-                (smoothaf_scene.target>=0 && smoothaf_scene.foreground[smoothaf_scene.target]!=1 &&
-                 smoothaf_scene.similarity>=95);
-            if (last_match!=smoothaf_scene.similarity/10 || missing!=smoothaf_scene_lost) {
-                last_match=smoothaf_scene.similarity/10;
+            int missing=smoothaf_scene.missing || smoothaf_scene.matched<0 || smoothaf_scene.exposure_uncertain;
+            if (missing!=smoothaf_scene_lost || last_match<0 ||
+                (completed-last_match_ms>=1000 && smoothaf_abs(last_match-smoothaf_scene.similarity)>=10)) {
+                last_match=smoothaf_scene.similarity;
+                last_match_ms=completed;
                 smoothaf_decision(SMOOTHAF_PERSIST_LOG_BACKGROUND_MATCH,smoothaf_scene.similarity,
                     smoothaf_scene.matched,smoothaf_scene.target,missing,smoothaf_scene.product,lens_info.focus_pos);
             }
@@ -3539,9 +3551,23 @@ static void smoothaf_monitor_task(void)
                                      (uint8_t)(valid ? 1 : 0),
                                      (uint8_t)(sample.confident ? 1 : 0));
         }
+        if (smoothaf_vlog_af.awaiting_result && sample.valid && recovery_active && smoothaf_vlog_af.recovery.mode==SMOOTHAF_FAR_CINEMATIC && (smoothaf_vlog_af.recovery.commands==1 || smoothaf_vlog_af.recovery.commands%4==0))
+            smoothaf_decision(SMOOTHAF_PERSIST_LOG_SAMPLE_TIMING,sample.score,
+                (int)sample.duration_ms,(int)(completed-smoothaf_vlog_af.last_lens_end_ms),
+                (int)smoothaf_vlog_af.last_lens_duration_ms,smoothaf_vlog_af.command_step,
+                smoothaf_vlog_af.recovery.phase);
         int suspect_lighting = sample.valid &&
             smoothaf_monitor_lighting_changed(&smoothaf_monitor, sample.mean);
-        int spike = smoothaf_spike_filter && sample.valid && sample.confident && !suspect_lighting &&
+        /* Repeated gains during the same-direction cinematic recovery
+         * are already supported by the previous settled sample. Keep
+         * first-gain, reversal, flat and exposure retries. */
+        int smooth_gain=recovery_active && smoothaf_vlog_af.recovery.mode==SMOOTHAF_FAR_CINEMATIC &&
+            smoothaf_vlog_af.recovery.phase==SMOOTHAF_RECOVERY_COARSE &&
+            smoothaf_vlog_af.recovery.commands>1 && smoothaf_vlog_af.recovery.last_score_valid &&
+            smoothaf_vlog_af.recovery.last_score==smoothaf_vlog_af.recovery.best_score &&
+            smoothaf_vlog_af.recovery.best_position==smoothaf_vlog_af.recovery.position-2*smoothaf_vlog_af.recovery.direction &&
+            sample.score>smoothaf_vlog_af.recovery.last_score;
+        int spike = !smooth_gain && smoothaf_spike_filter && sample.valid && sample.confident && !suspect_lighting &&
             smoothaf_retry_spike(&smoothaf_vlog_af, sample.score, completed);
         if (spike || (sample.valid && (suspect_lighting
             ? smoothaf_retry_lighting_sample(&smoothaf_vlog_af, completed)
@@ -3851,6 +3877,15 @@ static void smoothaf_monitor_task(void)
                 {
                     adapter_continue = smoothaf_recovery_on_score(
                         &smoothaf_vlog_af.recovery, sample.score);
+                    smoothaf_decision(SMOOTHAF_PERSIST_LOG_FAR_PROGRESS,
+                        smoothaf_vlog_af.recovery.phase, smoothaf_vlog_af.recovery.commands,
+                        sample.score, smoothaf_vlog_af.recovery.best_score,
+                        smoothaf_vlog_af.recovery.position, smoothaf_vlog_af.recovery.result);
+                    if (!adapter_continue && smoothaf_vlog_af.recovery.result==SMOOTHAF_RECOVERY_BEST_RECOVERED &&
+                        smoothaf_vlog_af.recovery.best_position) {
+                        far_preferred=smoothaf_vlog_af.recovery.best_position<0 ? -1 : 1;
+                        far_epoch=smoothaf_monitor.reference_epoch;
+                    }
                     smoothaf_vlog_af.post_move_score = sample.score;
                     smoothaf_vlog_af.last_result_ms = completed;
                     smoothaf_vlog_af.best = smoothaf_vlog_af.recovery.best_score;
@@ -3867,7 +3902,7 @@ static void smoothaf_monitor_task(void)
                         recovery_active = 0;
                         /* Keep the recovery allowance latched for the rest of
                          * this episode so its commands remain part of the
-                         * composed 16 + 4 + 8 ceiling.  New episodes and
+                         * composed 16 + 4 + recovery ceiling.  New episodes and
                          * terminal stop paths clear the reservation. */
                         smoothaf_vlog_af.episode_result =
                                     smoothaf_vlog_af.recovery.result ==
@@ -4139,7 +4174,7 @@ static void smoothaf_monitor_task(void)
             }
             if (sample.confident && !post_move_sample) {
                 int prev=guard.filled ? guard.recent[(guard.index+3)%4] : 0;
-                if (profile<2 && !product && !guard.protecting && prev>ref*8/10 &&
+                if (profile!=2 && !product && !guard.protecting && prev>ref*8/10 &&
                     score<ref/3) {
                     guard.protecting=1;
                     guard.protect_until=completed+(profile?750u:1500u);
@@ -4202,12 +4237,12 @@ static void smoothaf_monitor_task(void)
             smoothaf_vlog_configure_adaptive_episode(
                 acquire_continuous, sample.confident);
             if (!acquire_continuous && valid_ref && smoothaf_vlog_af.adaptive_enabled &&
-                smoothaf_vlog_af.step_floor==2 && profile<2 && !product &&
+                smoothaf_vlog_af.step_floor==2 && profile!=2 && !product &&
                 score*100>=smoothaf_monitor.reference*(profile?50:30)) {
                 smoothaf_vlog_af.step_ceiling=2;
                 smoothaf_vlog_af.adaptive_medium_step=smoothaf_vlog_af.adaptive_initial_step=2;
                 smoothaf_stage_travel_begin(&smoothaf_vlog_af.adaptive_travel,2,2);
-                smoothaf_vlog_af.far_enabled=0;
+                if (smoothaf_vlog_af.far_enabled==SMOOTHAF_FAR_FAST) smoothaf_vlog_af.far_enabled=0;
             }
             smoothaf_vlog_af.fast_tracking =
                 smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS &&
@@ -4290,6 +4325,10 @@ static void smoothaf_monitor_task(void)
                 smoothaf_vlog_af.acquisition_epoch =
                     smoothaf_monitor.reference_epoch;
         }
+        int far_reason=smoothaf_far_reason(smoothaf_vlog_af.far_enabled, sample.score,
+            smoothaf_monitor.reference,valid_ref,loss,blurred,
+            smoothaf_vlog_af.neutral_limit_streak>0,
+            suspect_lighting || smoothaf_monitor.state==SMOOTHAF_MONITOR_UNCERTAIN);
         if (!recovery_active && smoothaf_vlog_af.armed &&
             smoothaf_vlog_af.mode != SMOOTHAF_VLOG_AF_DRY_RUN &&
             smoothaf_vlog_af.far_enabled && smoothaf_enabled &&
@@ -4300,29 +4339,31 @@ static void smoothaf_monitor_task(void)
               smoothaf_vlog_af.classic_hold_lifecycle == SMOOTHAF_CLASSIC_HOLD_SEARCHING)) &&
             sample.valid && sample.confident &&
             smoothaf_vlog_af.state == SMOOTHAF_VLOG_AF_PROBING &&
-            smoothaf_vlog_af.commands == 0 &&
-            ((smoothaf_vlog_af.neutral_limit_streak == 0 &&
-              smoothaf_recovery_should_start(smoothaf_enabled, sample.score)) ||
-             (smoothaf_vlog_af.continuous_armed && smoothaf_vlog_af.auto_probe_enabled &&
-              smoothaf_vlog_af.neutral_limit_streak == 1 &&
-              (!valid_ref || sample.score*100<smoothaf_monitor.reference*(100-loss)))))
+            smoothaf_vlog_af.commands == 0)
         {
-            /* Replace AUTO on this retry. Never stack two brackets. */
-            smoothaf_vlog_af.auto_probe_done = 1;
-            if (smoothaf_persist_logger_is_enabled(&smoothaf_persist_log))
-            {
-                smoothaf_decision(SMOOTHAF_PERSIST_LOG_FAR_REASON,smoothaf_vlog_af.neutral_limit_streak?1:0,
-                    score,smoothaf_monitor.reference,loss,profile,product);
-                int32_t detail[6] = {sample.score, smoothaf_vlog_af.neutral_limit_streak,
-                    smoothaf_vlog_af.direction, smoothaf_monitor.roi_side, 0, 0};
-                smoothaf_persist_log_record(&smoothaf_persist_log, completed,
-                    SMOOTHAF_PERSIST_LOG_FAR_START, (uint16_t)smoothaf_af_episode_id, detail);
+            if (far_logged != smoothaf_af_episode_id) {
+                far_logged=smoothaf_af_episode_id;
+                smoothaf_decision(SMOOTHAF_PERSIST_LOG_FAR_GATE,far_reason,
+                    sample.score,smoothaf_monitor.reference,valid_ref,
+                    smoothaf_vlog_af.neutral_limit_streak,smoothaf_vlog_af.far_enabled);
             }
-            smoothaf_episode_begin_recovery(&smoothaf_vlog_af, sample.score,
-                                            smoothaf_vlog_af.direction);
-            smoothaf_vlog_af_reserve_recovery(&smoothaf_vlog_af, 1);
-            smoothaf_vlog_af.state = SMOOTHAF_VLOG_AF_PROBING;
-            recovery_active = 1;
+            if (far_reason) {
+                /* Replace AUTO, never stack two searches. Reuse the last
+                 * successful direction only on the same reference epoch. */
+                int dir=smoothaf_vlog_af.direction;
+                if (smoothaf_vlog_af.auto_probe_enabled && far_preferred &&
+                    far_epoch==smoothaf_monitor.reference_epoch) dir=far_preferred;
+                smoothaf_vlog_af.auto_probe_done=1;
+                smoothaf_decision(SMOOTHAF_PERSIST_LOG_FAR_REASON,far_reason==1?0:2,
+                    score,smoothaf_monitor.reference,loss,profile,product);
+                smoothaf_decision(SMOOTHAF_PERSIST_LOG_FAR_START,sample.score,
+                    smoothaf_vlog_af.neutral_limit_streak,dir,smoothaf_monitor.roi_side,
+                    smoothaf_vlog_af.far_enabled,valid_ref);
+                smoothaf_episode_begin_recovery(&smoothaf_vlog_af,sample.score,dir);
+                smoothaf_vlog_af_reserve_recovery(&smoothaf_vlog_af,1);
+                smoothaf_vlog_af.state=SMOOTHAF_VLOG_AF_PROBING;
+                recovery_active=1;
+            }
         }
         if (!result_processed && smoothaf_vlog_af.armed &&
             smoothaf_vlog_af_timeout_due(&smoothaf_vlog_af, completed))
@@ -5263,29 +5304,44 @@ static void smoothaf_scan_task(void)
     for (smoothaf_scan_seconds=5;smoothaf_scan_seconds>0;smoothaf_scan_seconds--)
         if (!smoothaf_scan_wait(1000)) goto stop;
     smoothaf_scene.count=0;
-    for (int i=0;i<radius;i++)
-        if (!smoothaf_move_with_step(-1,2) || !smoothaf_scan_wait(100)) goto stop;
-    for (int i=0;i<smoothaf_scan_total;i++) {
-        if (i && !smoothaf_move_with_step(1,2)) goto stop;
-        if (!smoothaf_scan_plane(i)) goto stop;
-        smoothaf_scan_progress=i+1;
+    smoothaf_scan_progress=0;
+    if (!smoothaf_scan_plane(0)) goto stop;
+    smoothaf_scan_progress=1;
+    for (int direction=-1;direction<=1;direction+=2) {
+        for (int i=0;i<radius;i++) {
+            if (!smoothaf_move_with_step(direction,2)) goto rejected;
+            if (!smoothaf_scan_plane(smoothaf_scan_progress)) goto stop;
+            smoothaf_scan_progress++;
+        }
+        for (int i=0;i<radius;i++) {
+            if (!smoothaf_move_with_step(-direction,2)) goto rejected;
+            if (!smoothaf_scan_wait(100)) goto stop;
+        }
     }
-    for (int i=0;i<radius;i++)
-        if (!smoothaf_move_with_step(-1,2) || !smoothaf_scan_wait(100)) goto stop;
-    smoothaf_scene.count=smoothaf_scan_total;
-    smoothaf_scene.target=-1;
+    ok=1;
+    goto publish;
+rejected:
+    /* The driver does not distinguish an end stop from a communication
+     * failure. Do not send any more commands after rejection. Retain only
+     * complete planes if authorization and camera state are still safe. */
+    if (!smoothaf_scan_block() && !smoothaf_authorization_expired(&smoothaf_authorization) &&
+        smoothaf_scan_progress && smoothaf_last_lens_called && !smoothaf_last_block) ok=2;
+    else goto stop;
+publish:
+    smoothaf_scene.count=smoothaf_scan_progress;
+    smoothaf_scene.target=smoothaf_scene.candidate=-1;
     smoothaf_scene.prior_size=0;
     smoothaf_scene.missing=1;
+    smoothaf_scene.missing_streak=0;
     smoothaf_scene.streak=smoothaf_scene.have_previous=smoothaf_scene.product=0;
     smoothaf_bg_use=1;
-    ok=1;
 stop:
     smoothaf_test_session=0;
     smoothaf_authorization_end_episode(&smoothaf_authorization);
 done:
     smoothaf_scan_seconds=0;
     smoothaf_status=ok?SMOOTHAF_STATUS_IDLE:SMOOTHAF_STATUS_CANCELLED;
-    smoothaf_scan_status=ok?1:-1;
+    smoothaf_scan_status=ok?ok:-1;
     smoothaf_scan_active=0;
 }
 
@@ -5926,7 +5982,7 @@ static MENU_SELECT_FUNC(smoothaf_learn_select)
 static MENU_UPDATE_FUNC(smoothaf_scan_mode_update)
 {
     static const char *const names[]={"Quick","Standard","Full"};
-    static const char *const hints[]={"1 position; no lens movement.","7 positions; 12 Step 2 commands.","17 positions; 32 Step 2 commands."};
+    static const char *const hints[]={"1 position; no lens movement.","7 positions around current focus; up to 12 Step 2 commands.","17 positions around current focus; up to 32 Step 2 commands."};
     int mode=smoothaf_scan_mode;
     if (mode<0 || mode>2) mode=1;
     MENU_SET_VALUE("%s",names[mode]);
@@ -5948,6 +6004,7 @@ static MENU_UPDATE_FUNC(smoothaf_learn_update)
     if (smoothaf_scan_active) MENU_SET_VALUE("%d s %d/%d",smoothaf_scan_seconds,smoothaf_scan_progress,smoothaf_scan_total);
     else if (smoothaf_scan_status==-2) MENU_SET_VALUE("CHECK LV/ON/STOP");
     else if (smoothaf_scan_status==-1) MENU_SET_VALUE("ABORTED");
+    else if (smoothaf_scan_status==2) { MENU_SET_VALUE("PARTIAL %d",smoothaf_scene.count); MENU_SET_HELP("Lens rejected a move. Saved complete planes; position may differ. Reframe before AF."); }
     else if (smoothaf_scene.count) MENU_SET_VALUE("READY %d",smoothaf_scene.count);
     else MENU_SET_VALUE("SET");
 }
@@ -6671,17 +6728,31 @@ static MENU_UPDATE_FUNC(smoothaf_vlog_step_update)
 
 static MENU_UPDATE_FUNC(smoothaf_vlog_recovery_update)
 {
-    MENU_SET_VALUE("%s", smoothaf_far_focus_recovery ? "ON" : "OFF");
-    MENU_SET_HELP("Current Vlog only; active=%s phase=%s result=%s cmd=%d best=%d pos=%d moves=%d",
-                  smoothaf_vlog_algorithm_active == SMOOTHAF_ALGORITHM_CURRENT_VLOG
-                      ? "YES" : "NO",
-                  smoothaf_recovery_phase_name(smoothaf_vlog_af.recovery.phase),
-                  smoothaf_recovery_result_name(smoothaf_vlog_af.recovery.result),
-                  smoothaf_vlog_af.recovery.commands,
-                  smoothaf_vlog_af.recovery.best_score,
-                  smoothaf_vlog_af.recovery_origin_position +
-                  smoothaf_vlog_af.recovery.position,
-                  smoothaf_vlog_af.recovery.commands);
+    int smart=entry->priv==&smoothaf_smart_far;
+    int mode=smoothaf_far_normalize(smart?smoothaf_smart_far:smoothaf_far_focus_recovery);
+    int max_step=smart?smoothaf_smart_max:smoothaf_vlog_step;
+    int min_step=smart?smoothaf_fine_step:smoothaf_classic_min;
+    if (max_step==2) min_step=2; /* same effective cap as controller */
+    const char *const names[]={"OFF","Fast","Cinematic"};
+    MENU_SET_VALUE("%s%s",names[mode],mode && !smoothaf_far_effective(mode,min_step,max_step)?" INACTIVE":"");
+    if (mode && !smoothaf_far_effective(mode,min_step,max_step))
+        MENU_SET_HELP("Fast needs Step 2-3. Cinematic needs Step 2 available.");
+    else if (mode==SMOOTHAF_FAR_CINEMATIC)
+        MENU_SET_HELP("Severe blur: rapid successive Step 2 moves, no Step 3, bounded return to best.");
+    else if (mode==SMOOTHAF_FAR_FAST)
+        MENU_SET_HELP("Severe blur: follow improvement with Step 3, refine and verify with Step 2.");
+    else MENU_SET_HELP("No wide recovery. Normal AF and HOLD still work.");
+}
+
+static MENU_UPDATE_FUNC(smoothaf_profile_update)
+{
+    const char *const hints[]={
+        "Stable: stronger HOLD; Vlog uses smooth Step 2 recovery.",
+        "Balanced: compromise between response and stability.",
+        "Fast: immediate response; can use Step 3.",
+        "Cinematic: only Step 2, 25 percent HOLD (28 in Low Light), smooth Far Focus."
+    };
+    MENU_SET_HELP("%s",hints[smoothaf_profile]);
 }
 
 static MENU_UPDATE_FUNC(smoothaf_vlog_af_state_update)
@@ -6846,7 +6917,7 @@ static MENU_SELECT_FUNC(smoothaf_tracking_preset_select)
     if (smoothaf_tracking_preset_pending || smoothaf_preset_matches())
     {
         if (priv == &smoothaf_scenario) menu_numeric_toggle(&smoothaf_scenario, delta, 0, 3);
-        if (priv == &smoothaf_profile) menu_numeric_toggle(&smoothaf_profile, delta, 0, 2);
+        if (priv == &smoothaf_profile) menu_numeric_toggle(&smoothaf_profile, delta, 0, 3);
         if (priv == &smoothaf_lighting) menu_numeric_toggle(&smoothaf_lighting, delta, 0, 1);
     }
     smoothaf_tracking_preset_pending = 1;
@@ -6863,8 +6934,8 @@ static int smoothaf_preset_matches(void)
         smoothaf_extreme_step == p.travel && smoothaf_adaptive_budget == p.budget &&
         smoothaf_edge_assist == p.low_light &&
         smoothaf_vlog_metric == (p.low_light ? SMOOTHAF_METRIC_SAD : SMOOTHAF_METRIC_LAPLACIAN) &&
-        smoothaf_smart_max == 3 && smoothaf_medium_step == 3 && smoothaf_fine_step == 2 &&
-        smoothaf_smart_far && smoothaf_spike_filter &&
+        smoothaf_smart_max == p.max_step && smoothaf_medium_step == p.max_step && smoothaf_fine_step == 2 &&
+        smoothaf_smart_far == p.far_mode && smoothaf_spike_filter &&
         smoothaf_monitor_interval == SMOOTHAF_MONITOR_INTERVAL_50 &&
         smoothaf_post_move_settle == SMOOTHAF_POST_MOVE_SETTLE_50 &&
         smoothaf_operation_mode == SMOOTHAF_OPERATION_AUTO &&
@@ -7878,7 +7949,7 @@ static struct menu_entry smoothaf_menu[] =
               .choices = CHOICES("Quick","Standard","Full"), .update = smoothaf_scan_mode_update,
               .help = "Select background scan range." },
             { .name = "Learn Background", .select = smoothaf_learn_select, .update = smoothaf_learn_update,
-              .help = "Stop monitor, Enable ON, REC off. Exit frame in 5s." },
+              .help = "Pre-focus on subject distance, STOP monitor, Enable ON, REC off. Exit frame in 5s." },
             { .name = "Clear Background", .select = smoothaf_clear_bg_select,
               .help = "Clear RAM reference after STOP." },
             { .name = "Focus Map", .priv = &smoothaf_focus_map, .max = 3,
@@ -7896,8 +7967,9 @@ static struct menu_entry smoothaf_menu[] =
     { .name = "Preset", .priv = &smoothaf_scenario, .max = 3,
       .choices = CHOICES("Vlog", "Subject", "Movement", "Static"), .select = smoothaf_tracking_preset_select,
       .update = smoothaf_preset_update, .help = "Choose scenario. * means manual tuning; select a profile to apply again." },
-    { .name = "AF Profile", .priv = &smoothaf_profile, .max = 2,
-      .choices = CHOICES("Stable", "Balanced", "Fast"), .select = smoothaf_tracking_preset_select },
+    { .name = "AF Profile", .priv = &smoothaf_profile, .max = 3,
+      .choices = CHOICES("Stable", "Balanced", "Fast", "Cinematic"), .select = smoothaf_tracking_preset_select,
+      .update = smoothaf_profile_update, .help = "Stable / Balanced / Fast / Cinematic (Step 2 only)." },
     { .name = "Lighting", .priv = &smoothaf_lighting, .max = 1,
       .choices = CHOICES("Normal", "Low Light"), .select = smoothaf_tracking_preset_select },
     { .name = "Monitoring", .select = smoothaf_monitor_press,
@@ -7912,10 +7984,10 @@ static struct menu_entry smoothaf_menu[] =
           .help = "Continuous AF peak tolerance. Default 5 percent." },
         { .name = "HOLD Loss %", .priv = &smoothaf_smart_loss,
           .min = 10, .max = 40, .unit = UNIT_DEC,
-          .help = "Sustained sharpness drop to resume tracking. Default 15 percent." },
+          .help = "Sustained sharpness drop before resuming. Higher = more stable HOLD." },
         { .name = "Far Focus Recovery", .priv = &smoothaf_smart_far,
-          .max = 1, .choices = CHOICES("OFF", "AUTO"),
-          .help = "Try a wider bracket after an inconclusive search. Requires steps 2 and 3." },
+          .max = 2, .choices = CHOICES("OFF", "Fast", "Cinematic"), .update = smoothaf_vlog_recovery_update,
+          .help = "Severe blur only: Fast uses 3 then 2; Cinematic uses only 2." },
         { .name = "Spike Filter", .priv = &smoothaf_spike_filter, .max = 1,
           .help = "Recheck a sudden sharpness gain once before moving again." },
         { .name = "Edge Assist Exp", .priv = &smoothaf_edge_assist, .max = 1,
@@ -7931,7 +8003,7 @@ static struct menu_entry smoothaf_menu[] =
               .choices = CHOICES("Quick","Standard","Full"), .update = smoothaf_scan_mode_update,
               .help = "Select background scan range." },
             { .name = "Learn Background", .select = smoothaf_learn_select, .update = smoothaf_learn_update,
-              .help = "Stop monitor, Enable ON, REC off. Exit frame in 5s." },
+              .help = "Pre-focus on subject distance, STOP monitor, Enable ON, REC off. Exit frame in 5s." },
             { .name = "Clear Background", .select = smoothaf_clear_bg_select,
               .help = "Clear RAM reference after STOP." },
             { .name = "Focus Map", .priv = &smoothaf_focus_map, .max = 3,
@@ -7953,13 +8025,13 @@ static struct menu_entry smoothaf_menu[] =
     { .name = "Smart AF", .select = menu_open_submenu,
       .children = (struct menu_entry[]){
         { .name = "Max Step", .priv = &smoothaf_smart_max, .min = 2, .max = 3,
-          .help = "Caps all Smart steps. At 2, Far Focus is inactive." },
+          .help = "Caps all Smart steps. At 2, Cinematic Far works; Fast Far is inactive." },
         { .name = "Peak Tolerance %", .priv = &smoothaf_smart_peak,
           .min = 1, .max = 10, .unit = UNIT_DEC,
           .help = "Continuous AF peak tolerance. Default 5 percent." },
         { .name = "HOLD Loss %", .priv = &smoothaf_smart_loss,
           .min = 10, .max = 40, .unit = UNIT_DEC,
-          .help = "Sustained sharpness drop to resume tracking. Default 15 percent." },
+          .help = "Sustained sharpness drop before resuming. Higher = more stable HOLD." },
         { .name = "AF Direction", .priv = &smoothaf_vlog_direction,
           .min = SMOOTHAF_VLOG_DIRECTION_AUTO, .max = SMOOTHAF_VLOG_DIRECTION_B,
           .choices = CHOICES("AUTO", "A", "B"),
@@ -7987,8 +8059,8 @@ static struct menu_entry smoothaf_menu[] =
           .update = smoothaf_fine_setting_update,
           .help = "Adaptive FINE step; INACTIVE outside effective Smart AF." },
         { .name = "Far Focus Recovery", .priv = &smoothaf_smart_far,
-          .max = 1, .choices = CHOICES("OFF", "AUTO"),
-          .help = "Try a wider bracket after an inconclusive search. Requires steps 2 and 3." },
+          .max = 2, .choices = CHOICES("OFF", "Fast", "Cinematic"), .update = smoothaf_vlog_recovery_update,
+          .help = "Severe blur only: Fast uses 3 then 2; Cinematic uses only 2." },
         { .name = "Budget Status", .update = smoothaf_adaptive_budget_status_update,
           .help = "Configured/effective snapshot, physical commands used/left, stage, selected step and sent step." },
         { .name = "Stage / Step Status", .update = smoothaf_adaptive_budget_status_update },
@@ -8015,7 +8087,7 @@ static struct menu_entry smoothaf_menu[] =
           .help = "Continuous AF peak tolerance. Default 5 percent." },
         { .name = "HOLD Loss %", .priv = &smoothaf_classic_loss,
           .min = 10, .max = 40, .unit = UNIT_DEC,
-          .help = "Sustained sharpness drop to resume tracking. Default 15 percent." },
+          .help = "Sustained sharpness drop before resuming. Higher = more stable HOLD." },
         { .name = "Classic Controller", .priv = &smoothaf_controller_selection,
           .min = SMOOTHAF_CONTROLLER_LEGACY_HC,
           .max = SMOOTHAF_CONTROLLER_NORMAL_AF,
@@ -8038,8 +8110,8 @@ static struct menu_entry smoothaf_menu[] =
           .min = SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT, .max = SMOOTHAF_VLOG_AF_MAX_COMMANDS,
           .help = "Classic Current Vlog episode command limit, 1..16." },
         { .name = "Far Focus Recovery", .priv = &smoothaf_far_focus_recovery,
-          .max = 1, .update = smoothaf_vlog_recovery_update,
-          .help = "Optional retry bracket after inconclusive search. Requires steps 2 and 3." },
+          .max = 2, .choices = CHOICES("OFF", "Fast", "Cinematic"), .update = smoothaf_vlog_recovery_update,
+          .help = "Severe blur only: Fast uses 3 then 2; Cinematic uses only 2." },
         { .name = "Classic Status", .update = smoothaf_classic_status_update },
         { .name = "CMDs Used / Left", .update = smoothaf_classic_commands_update },
         { .name = "AF Result", .update = smoothaf_vlog_af_result_update },
@@ -8520,7 +8592,8 @@ static unsigned int smoothaf_init(void)
     smoothaf_vlog_algorithm_pending_flag = 0;
     smoothaf_vlog_algorithm_episode = smoothaf_vlog_algorithm;
     smoothaf_controller_selection_refresh();
-    smoothaf_far_focus_recovery = smoothaf_far_focus_recovery ? 1 : 0;
+    smoothaf_far_focus_recovery = smoothaf_far_normalize(smoothaf_far_focus_recovery);
+    smoothaf_smart_far = smoothaf_far_normalize(smoothaf_smart_far);
     smoothaf_adaptive_budget = smoothaf_stage_effective_budget(
         smoothaf_adaptive_budget);
     if (smoothaf_vlog_episode_limit < SMOOTHAF_VLOG_AF_MIN_EPISODE_LIMIT ||
@@ -8628,7 +8701,7 @@ static unsigned int smoothaf_init(void)
     smoothaf_bg_use=!!smoothaf_bg_use;
     smoothaf_menu_mode = !!smoothaf_menu_mode;
     if (smoothaf_scenario < 0 || smoothaf_scenario > 3) smoothaf_scenario = 0;
-    if (smoothaf_profile < 0 || smoothaf_profile > 2) smoothaf_profile = 0;
+    if (smoothaf_profile < 0 || smoothaf_profile > 3) smoothaf_profile = 0;
     smoothaf_lighting = !!smoothaf_lighting;
     /* Preserve prior AF configuration across migration. The user applies a
      * preset explicitly; a mismatch is shown as CUSTOM (*). */

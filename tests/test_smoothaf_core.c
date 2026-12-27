@@ -83,21 +83,18 @@ static void test_algorithm_selection_and_recovery(void)
           "recovery begins with a bounded coarse move");
     smoothaf_recovery_commit_move(&recovery);
     smoothaf_recovery_on_score(&recovery, 140);
-    CHECK(recovery.phase == SMOOTHAF_RECOVERY_BRACKET,
-          "recovery enters bracketing after coarse evidence");
+    CHECK(recovery.phase == SMOOTHAF_RECOVERY_COARSE,
+          "recovery follows increasing scores");
     CHECK(smoothaf_recovery_next(&recovery, &direction, &step) &&
-          direction == -1 && step == SMOOTHAF_RECOVERY_COARSE_STEP,
-          "recovery brackets toward the origin");
+          direction == 1 && step == 3, "continue uphill");
     smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 120);
+    smoothaf_recovery_on_score(&recovery, 100);
     CHECK(smoothaf_recovery_next(&recovery, &direction, &step) &&
-          direction == -1 && step == SMOOTHAF_RECOVERY_COARSE_STEP,
-          "recovery probes the opposite bracket side");
+          direction == -1 && step == 3, "return to best");
     smoothaf_recovery_commit_move(&recovery);
-    smoothaf_recovery_on_score(&recovery, 130);
+    smoothaf_recovery_on_score(&recovery, 140);
     CHECK(smoothaf_recovery_next(&recovery, &direction, &step) &&
-          step == SMOOTHAF_RECOVERY_FINE_STEP,
-          "recovery enters fine search after both bracket sides");
+          step == 2, "fine probe from best");
     smoothaf_recovery_cancel(&recovery);
     CHECK(recovery.result == SMOOTHAF_RECOVERY_CANCELLED &&
           recovery.phase == SMOOTHAF_RECOVERY_ABORTED,

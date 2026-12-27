@@ -15,7 +15,7 @@ struct saf_scene {
     struct saf_plane bank[SAF_PLANES], frame, previous;
     int width, height, count, matched, similarity, stable;
     int target, candidate, streak, missing, product, occupied, have_previous;
-    int prior_target, prior_size;
+    int prior_target, prior_size, missing_streak, exposure_uncertain;
     uint8_t foreground[SAF_CELLS];
 };
 struct saf_view {
@@ -80,20 +80,25 @@ static inline int saf_distance(struct saf_cell a, struct saf_cell b, int exposur
  * Require support from nearby cells to promote a moving region. */
 static inline void saf_match(struct saf_scene *s, int allow_switch)
 {
-    int best=100000, shift=0;
+    int best=100000, shift=0, uncertain=0;
     s->matched=-1;
     for (int k=0; k<s->count; k++) {
         const struct saf_plane *p=&s->bank[k];
-        int total=0, n=0, offset=0, border=0;
+        int total=0, n=0, offset=0, border=0, agreement=0;
+        int offsets[28]; /* perimeter: 2*9 + 2*5 */
         for (int i=0; i<63; i++) {
             if (p->cell[i].variation>14 || (i>=9 && i<54 && i%9 && i%9!=8)) continue;
-            offset+=s->frame.cell[i].y-p->cell[i].y;
-            border++;
+            int d=s->frame.cell[i].y-p->cell[i].y;
+            int j=border++;
+            while (j>0 && offsets[j-1]>d) { offsets[j]=offsets[j-1]; j--; }
+            offsets[j]=d;
         }
-        offset=border ? offset/border : 0;
-        /* A close object can cover much of the perimeter. Fall back
-         * to the original exposure instead of dropping all planes. */
-        if (offset>30 || offset< -30) offset=0;
+        if (border) offset=offsets[border/2];
+        for (int j=0;j<border;j++) agreement+=smoothaf_abs(offsets[j]-offset)<=12;
+        int ambiguous=border<10 || agreement*3<border*2 || smoothaf_abs(offset)>80;
+        /* Prefer coherent additive lighting changes, not a single bright
+         * object or blinking LED. Large ambiguous changes suspend tracking. */
+        if (ambiguous) offset=0;
         for (int i=0; i<63; i++) {
             if (p->cell[i].variation>14) continue;
             int d=saf_distance(s->frame.cell[i],p->cell[i],offset);
@@ -101,11 +106,14 @@ static inline void saf_match(struct saf_scene *s, int allow_switch)
             n++;
         }
         if (n<32) continue;
-        int cost=total*100/n;
-        if (cost<best || (cost==best && p->focus_pos==s->frame.focus_pos)) {
-            best=cost; shift=offset; s->matched=k;
+        int cost=total*100/n+2*smoothaf_abs(offset)+(ambiguous?100:0);
+        if (cost<best || (cost==best &&
+            (smoothaf_abs(offset)<smoothaf_abs(shift) ||
+             (smoothaf_abs(offset)==smoothaf_abs(shift) && p->focus_pos==s->frame.focus_pos)))) {
+            best=cost; shift=offset; s->matched=k; uncertain=ambiguous;
         }
     }
+    s->exposure_uncertain=uncertain;
     if (s->matched<0) {
         s->missing=1; s->similarity=0; s->streak=0;
         return;
@@ -133,7 +141,17 @@ static inline void saf_match(struct saf_scene *s, int allow_switch)
         if (score>rank) { rank=score; winner=i; }
     }
     /* During a lens command, never move the ROI or learn subject motion. */
-    if (!allow_switch) return;
+    if (!allow_switch) {
+        /* While a search owns the ROI, do not retarget mid-move. A
+         * nearly complete background match across three settled frames
+         * can still indicate that the subject has left the scene. */
+        if (s->target>=0 && s->foreground[s->target]!=1 && s->similarity>=95) {
+            if (s->missing_streak<3) s->missing_streak++;
+            if (s->missing_streak>=3) s->missing=1;
+        } else s->missing_streak=0;
+        return;
+    }
+    if (uncertain) { s->streak=0; return; }
     s->previous=s->frame;
     s->have_previous=1;
     /* Prefer a new central object on rapid expansion. On withdrawal
@@ -149,12 +167,24 @@ static inline void saf_match(struct saf_scene *s, int allow_switch)
     }
     if (s->product && s->foreground[SAF_CENTER]==1) winner=SAF_CENTER;
     if (winner<0) {
-        s->missing=1; s->streak=0; s->product=0; s->occupied=0;
+        if (s->missing_streak<3) s->missing_streak++;
+        if (s->missing_streak>=3 || s->target<0) {
+            s->missing=1; s->product=0; s->occupied=0;
+        }
+        s->streak=0;
         return;
     }
+    s->missing_streak=0;
+    /* Keep the current foreground region unless a product expansion
+     * explicitly requests center or the old target disappeared. */
+    if (!s->product && s->target>=0 && s->foreground[s->target]==1)
+        winner=s->target;
     if (s->candidate!=winner) { s->candidate=winner; s->streak=0; }
-    if (s->streak<3) s->streak++;
-    if (s->streak>=2) {
+    if (s->streak<5) s->streak++;
+    int adjacent=s->target>=0 &&
+        smoothaf_abs(winner%9-s->target%9)+smoothaf_abs(winner/9-s->target/9)<=1;
+    int needed=s->target<0 || s->missing || s->product || adjacent ? 2 : 4;
+    if (s->streak>=needed) {
         s->target=winner;
         s->missing=0;
     } else if (s->target<0 || s->foreground[s->target]!=1) s->missing=1;
@@ -201,7 +231,7 @@ static inline int saf_resume(struct saf_guard *g, uint32_t now, int profile,
     }
     g->last=now;
     if (g->count<10) g->count++;
-    uint32_t delay=profile==0 ? 400u : profile==1 ? 200u : 0u;
+    uint32_t delay=profile==0 ? 400u : profile==1 ? 200u : profile==3 ? 250u : 0u;
     return !delay || (g->count>=3 && now-g->since>=delay);
 }
 #endif

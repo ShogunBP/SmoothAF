@@ -233,7 +233,7 @@ static inline void smoothaf_episode_begin_recovery(
     struct smoothaf_vlog_af *af, int initial_score, int direction)
 {
     af->recovery_origin_position = af->current_position;
-    smoothaf_recovery_begin(&af->recovery, initial_score, direction);
+    smoothaf_recovery_begin_mode(&af->recovery, initial_score, direction, af->far_enabled);
 }
 
 static inline void smoothaf_episode_commit_recovery_move(

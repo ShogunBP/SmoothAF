@@ -63,7 +63,7 @@ def analyze(paths):
                     episode, baseline, commands = eid, data[1], []
                 elif event == "PRESET":
                     print(f"  Seleção preset {label(('Vlog', 'Subject', 'Movement', 'Static'), data[0])} / "
-                          f"{label(('Stable', 'Balanced', 'Fast'), data[1])} / "
+                          f"{label(('Stable', 'Balanced', 'Fast', 'Cinematic'), data[1])} / "
                           f"{label(('Normal', 'Low Light'), data[2])}  pico {data[3]}% HOLD {data[4]}% "
                           f"travel/budget {str(data[5] >> 16) + '/' + str(data[5] & 65535) if data[5] >= 0 else 'N/A (Classic)'}")
                 elif event == "PRESET_CONTEXT":
@@ -75,7 +75,7 @@ def analyze(paths):
                           f"intervalo {data[3]} ms  estabilização {data[4]} ms  passo inicial {data[5]}")
                 elif event == "AF_TUNING":
                     print(f"  EP {eid}  tolerância {data[0]}%  perda HOLD {data[1]}%  "
-                          f"passos {data[2]}..{data[3]}  Far habilitado {data[4]}  ROI {data[5]}")
+                          f"passos {data[2]}..{data[3]}  Far modo {label(('OFF', 'Fast', 'Cinematic'), data[4])}  ROI {data[5]}")
                 elif event in ("HOLD_ENTER", "HOLD_EXIT"):
                     state = label(("OFF", "inicial", "estável", "possível desfoque", "incerto"), data[3])
                     print(f"  {ts} ms  EP {eid}  {event}  score {data[0]}  ref {data[1]}  média {data[2]}  monitor {state}  luz {data[4]}  ROI {data[5]}")
@@ -87,7 +87,15 @@ def analyze(paths):
                 elif event == "STEP_REASON":
                     print(f"  EP {eid}  sondagem {data[0]}  score {data[1]}  ref {data[2]}  aproximação {data[4]}  limites {data[5]}")
                 elif event == "FAR_REASON":
-                    print(f"  EP {eid}  Far por {'limite anterior' if data[0] else 'score baixo'}  score {data[1]}  ref {data[2]}")
+                    print(f"  EP {eid}  Far por {label(('score baixo','limite anterior (legado)','perda severa confirmada'), data[0])}  score {data[1]}  ref {data[2]}")
+                elif event == "BACKGROUND_SCAN":
+                    print(f"  Fundo: habilitado {data[0]}, scan status {data[1]}, planos {data[2]}/{data[3]}, resolução {data[4]}x{data[5]}")
+                elif event == "SAMPLE_TIMING":
+                    print(f"  EP {eid}  timing Step {data[4]} score {data[0]} medição {data[1]} ms retorno+amostra {data[2]} ms lente {data[3]} ms fase {data[5]}")
+                elif event == "FAR_GATE":
+                    print(f"  EP {eid}  Far decisão {label(('rejeitado','score baixo','perda severa'), data[0])}  score {data[1]} ref {data[2]} válida {data[3]} tentativas {data[4]} modo {data[5]}")
+                elif event == "FAR_PROGRESS":
+                    print(f"  EP {eid}  Far fase {data[0]} comandos {data[1]} score {data[2]} melhor {data[3]} posição {data[4]} resultado {data[5]}")
                 elif event == "BACKGROUND_MATCH":
                     print(f"  {ts} ms  fundo {data[0]}%  plano {data[1]}  alvo {data[2]}  ausente {data[3]}  aproximação {data[4]}  posição {data[5]}")
                 elif event == "ROI_CHANGE":

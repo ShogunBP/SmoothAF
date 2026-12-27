@@ -69,7 +69,16 @@ static void test_scene(void)
     assert(s.target==30 && !s.product);
     s.frame=s.bank[1];
     saf_match(&s,1);
+    saf_match(&s,1);
+    saf_match(&s,1);
     assert(s.missing);
+    /* Coherent light variation must not invent a foreground subject. */
+    s.count=1;
+    s.bank[0]=s.bank[1];
+    s.frame=s.bank[0];
+    for(int i=0;i<63;i++) s.frame.cell[i].y+=45;
+    for(int i=0;i<5;i++) saf_match(&s,1);
+    assert(s.similarity==100 && s.missing && !s.exposure_uncertain);
     for (int i=0;i<63;i++) {
         struct saf_view v={.x=saf_left(i%9,9,f.width),.y=saf_left(i/9,7,f.height)};
         saf_edges(&f,&v,SMOOTHAF_METRIC_LAPLACIAN);

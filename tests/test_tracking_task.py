@@ -75,7 +75,7 @@ static void sei(unsigned irq) {(void)irq;}
 #define lv_paused 0
 #define ml_shutdown_requested 0
 
-static int scan_calls,scan_rec,scan_stop,scan_position,scene_test;
+static int scan_calls,scan_rec,scan_stop,scan_position,scene_test,scan_fail;
 static int smoothaf_edge_assist;
 static int smoothaf_scenario, smoothaf_profile=1, smoothaf_lighting, smoothaf_profile_initialized, smoothaf_fio_preference;
 static void menu_numeric_toggle(int *p, int delta, int min, int max) { *p += delta; if (*p>max) *p=min; if (*p<min) *p=max; }
@@ -198,6 +198,7 @@ static int lens_focus(int dir, int step, int wait, int extra)
     if (smoothaf_scan_active) {
         assert(!recording && !smoothaf_task_stop_requested && step==2 && smoothaf_enabled);
         scan_calls++;
+        if (scan_fail && scan_calls==scan_fail) return 0;
         scan_position+=dir;
         return 1;
     }
@@ -265,11 +266,11 @@ int main(void)
         assert(smoothaf_log_mode()==mode%4);
         assert(!smoothaf_logger_fio_enabled);
     }
-    for(int pass=0; pass<5; pass++) {
+    for(int pass=0; pass<7; pass++) {
         smoothaf_authorization_init(&smoothaf_authorization);
         recording=clock_ms=scan_calls=scan_position=smoothaf_task_stop_requested=0;
         smoothaf_scan_active=smoothaf_enabled=1;
-        scan_stop=pass==3; scan_rec=pass==4;
+        scan_stop=pass==3; scan_rec=pass==4; scan_fail=pass==5?1:pass==6?3:0;
         smoothaf_scan_total=pass==0 ? 1 : pass==1 ? 7 : 17;
         memset(image,80,sizeof(image));
         smoothaf_scan_task();
@@ -277,7 +278,8 @@ int main(void)
         if (pass<3) {
             assert(smoothaf_scene.count==smoothaf_scan_total && smoothaf_scan_status==1);
             assert(scan_position==0 && scan_calls==2*(smoothaf_scan_total-1));
-        } else assert(smoothaf_scan_status==-1 && scan_calls==(pass==3 ? 0 : 1));
+        } else if (pass<5) assert(smoothaf_scan_status==-1 && scan_calls==0);
+        else assert(smoothaf_scan_status==2 && smoothaf_scene.count==scan_fail && scan_calls==scan_fail);
     }
     smoothaf_bg_use=recording=clock_ms=smoothaf_enabled=0;
     /* Capture changes are applied only at a safe episode boundary. */
@@ -330,6 +332,17 @@ int main(void)
     assert(smoothaf_monitor_interval == SMOOTHAF_MONITOR_INTERVAL_50);
     assert(smoothaf_adaptive_budget == 8 && smoothaf_medium_step == 3);
     assert(smoothaf_vlog_direction == SMOOTHAF_VLOG_DIRECTION_AUTO);
+    smoothaf_profile=3;
+    smoothaf_tracking_preset_apply();
+    assert(smoothaf_smart_max==2 && smoothaf_medium_step==2 && smoothaf_fine_step==2 &&
+           smoothaf_smart_far==SMOOTHAF_FAR_CINEMATIC && smoothaf_smart_loss==25);
+    smoothaf_vlog_configure_adaptive_episode(1,1);
+    assert(smoothaf_vlog_af.step_ceiling==2 && smoothaf_vlog_af.far_enabled==SMOOTHAF_FAR_CINEMATIC);
+    smoothaf_episode_begin_recovery(&smoothaf_vlog_af,100,1);
+    assert(smoothaf_vlog_af.recovery.mode==2 && smoothaf_vlog_af.recovery.budget==12);
+    smoothaf_vlog_af_stop(&smoothaf_vlog_af);
+    smoothaf_profile=1;
+    smoothaf_tracking_preset_apply();
     /* Applying a preset with Enable ON is legal and does not arm a lens. */
     smoothaf_enabled = 1;
     smoothaf_medium_step = 2;
@@ -508,7 +521,7 @@ int main(void)
             }
         }
         assert(begins == ends && ends == smoothaf_vlog_af.episodes_completed && commands == moves);
-        assert(tuning && far == (unsigned)(smart && flat));
+        assert(tuning && far == 0);
         if (fast && flat) assert(quiet == 1);
         if (fast && !flat) assert(hold >= 2);
         if (fast && lag) assert(retries);
@@ -541,7 +554,7 @@ int main(void)
         else
         {
             assert(pos == 0 && smoothaf_vlog_af.episodes_completed == (fast ? 2u : 3u));
-            if (fast) assert(moves == (smart ? 10u : 16u) && smoothaf_monitor.quiet_score);
+            if (fast) assert(moves == (smart ? 8u : 16u) && smoothaf_monitor.quiet_score);
             assert(smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_PROVISIONAL);
         }
     }
