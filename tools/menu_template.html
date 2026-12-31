@@ -150,10 +150,10 @@ const lighting=['Normal','Low Light'];
 const profiles=[];
 for(let sc=0;sc<4;sc++) for(let re=0;re<4;re++) for(let li=0;li<2;li++){
  const peak=[7,5,4,5][re], loss=(re===3?25:sc===0?[30,22,14][re]:[22,15,12][re]+[2,0,-2,4][sc])+(li?3:0);
- profiles.push({name:scenarios[sc]+' / '+responses[re]+' / '+lighting[li],description:'Pico '+peak+'%, HOLD '+loss+'%. '+(re===3?'Somente Step 2, recuperação Cinematic.':sc===0&&re===0?'Far Cinematic.':'Far Fast.')+' Sem detecção facial.',config:{smoothaf_extreme_step:sc===2?5:4,smoothaf_adaptive_budget:sc===2?10:8,smoothaf_smart_peak:peak,smoothaf_smart_loss:loss,smoothaf_smart_max:re===3?2:3,smoothaf_medium_step:re===3?2:3,smoothaf_smart_far:re===3||sc===0&&re===0?2:1,smoothaf_edge_assist:li?1:0,smoothaf_vlog_metric:li?0:1}});
+ profiles.push({name:scenarios[sc]+' / '+responses[re]+' / '+lighting[li],description:'Pico '+peak+'%, HOLD '+loss+'%. '+(sc===0||re===3?'Somente Step 2, recuperação Cinematic.':'Far Fast.')+' Sem detecção facial.',config:{smoothaf_extreme_step:sc===2?5:4,smoothaf_adaptive_budget:sc===2?10:8,smoothaf_smart_peak:peak,smoothaf_smart_loss:loss,smoothaf_smart_max:sc===0||re===3?2:3,smoothaf_medium_step:sc===0||re===3?2:3,smoothaf_smart_far:sc===0||re===3?2:1,smoothaf_smart_far_budget:sc===0||re===3?16:8,smoothaf_smart_far_flat:[3,2,1,2][re],smoothaf_edge_assist:li?1:0,smoothaf_vlog_metric:0}});
 }
-const commonPreset={smoothaf_operation_mode:0,smoothaf_vlog_direction:0,smoothaf_monitor_interval:5,smoothaf_post_move_settle:0,smoothaf_vlog_af_mode:3,smoothaf_spike_filter:1};
-const smartPreset={smoothaf_controller_root_selection:0,smoothaf_smart_max:3,smoothaf_medium_step:3,smoothaf_fine_step:2,smoothaf_smart_far:1};
+const commonPreset={smoothaf_operation_mode:0,smoothaf_vlog_direction:0,smoothaf_monitor_interval:5,smoothaf_post_move_settle:0,smoothaf_ep_cooldown:0,smoothaf_vlog_af_mode:3,smoothaf_spike_filter:1};
+const smartPreset={smoothaf_controller_root_selection:0,smoothaf_smart_max:3,smoothaf_medium_step:3,smoothaf_fine_step:2,smoothaf_smart_far:1,smoothaf_smart_far_budget:8,smoothaf_smart_far_flat:2};
 function profileConfig(index){const p=profiles[index];return {...commonPreset,...(p.classic?{smoothaf_controller_root_selection:1,smoothaf_edge_assist:0}:smartPreset),...p.config}}
 const storageKey='smoothaf-redesign-scenario-v3';
 let saved={};
@@ -196,7 +196,7 @@ function logStatus(){
 }
 function simpleSettings(){
  return rootItem('Settings').children.map(x=>!isSmart()&&
-  ['Peak Tolerance %','HOLD Loss %','Far Focus Recovery'].includes(x.name)?child(x.name,'Classic AF'):x);
+  ['Peak Tolerance %','HOLD Loss %','Far Focus Recovery','Far Budget','Far Flat Retry'].includes(x.name)?child(x.name,'Classic AF'):x);
 }
 function rootMenu(){
  const simpleNames=new Set(['Preset','AF Profile','Lighting','Settings','Export Pending Log','STOP']);

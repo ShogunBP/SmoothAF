@@ -1,182 +1,200 @@
 # SmoothAF
 
-[Guia atual de Vlog, Learn Background, Focus Map e AF Logging](docs/VLOG-TRACKING.md)
-
-**Experimental** · [Revisão do AF contínuo, preset e testes na T3i](docs/AF-CONTINUO.md) · [Logs em RAM e exportação manual](docs/SmoothAF-logs.md)
-
-**SmoothAF v0.8.0-beta.1 - Experimental pre-release**
-
 **Fast focus. Minimal movement.**
 
-SmoothAF is an experimental autofocus module for Magic Lantern, designed to achieve fast, accurate and smooth focusing with minimal lens movement. The v0.8.0-beta.1 release is validated only on the Canon EOS 600D / Rebel T3i target documented below; it aims to reduce focus hunting through efficient contrast detection, optimized focus control and lightweight algorithms without claiming compatibility with other cameras.
+**Languages:** English · [Português (BR)](README.pt-BR.md) · [Español](README.es.md)
+
+> **Status:** Experimental autofocus module for **Canon EOS 600D / Rebel T3i** (Firmware **1.0.2**, **Magic Lantern Legacy Lua Fix**), physically tested with the **Canon EF 50mm f/1.8 STM**. Final promoted baseline: [`v1.0`](artifacts/versions/v1.0/ARTIFACT_METADATA.md) (`artifacts/VERSION = 1`), with active enhancements on `main` (Simple/Advanced UI, 32-preset matrix, Step-2-only `Vlog` & `Cinematic` profiles, independent `Far Focus` recovery, `Learn Background`, asymmetric EF 50mm STM reversal re-approach, configurable `Episode Cooldown`, and optional RAM/FIO logging).
+
+- [Interactive Preset Speed & Timing Report (HTML)](docs/preset-timing-report.html)
+- [Installation & STOP/PANIC Recovery](INSTALL.md) · [Known Issues](KNOWN_ISSUES.md) · [Changelog](CHANGELOG.md)
+- [Architecture](docs/ARCHITECTURE.md) · [Testing & Validation](docs/TESTING.md) · [Development](docs/DEVELOPMENT.md) · [Artifacts Policy](docs/ARTIFACTS_POLICY.md)
+- Additional Guides (PT-BR): [Vlog & Learn Background](docs/VLOG-TRACKING.md) · [RAM & SD Logging](docs/SmoothAF-logs.md) · [Internal Dev Archive](docs/dev/README.md)
+
+---
 
 ## Overview
 
-SmoothAF performs single-shot contrast-based focus experiments in LiveView. It reads a bounded YUV422 region, scores image contrast, and uses a bounded hill-climbing search to probe focus direction. The module is conservative: no focus movement occurs while loading, activation is manual, and every search is limited.
+SmoothAF is an experimental contrast autofocus module for Magic Lantern LiveView. It measures contrast inside a bounded 64×64 UYVY/YUV422 ROI (using `SAD` by default for presets, with `Laplacian` selectable manually) and drives bounded focus episodes without interfering with `AUTOEXEC.BIN`, Canon firmware, or native lens internals.
 
-This repository is an independently organized source distribution designed to integrate with a Magic Lantern Legacy Lua Fix tree. It does not replace Magic Lantern or its loader.
+Safety remains conservative by construction:
 
-## Features
+- `Enable` always resets to `OFF` on module load; no task is started and no lens command is issued automatically at boot.
+- Physical lens movement is manual-enable (`Monitoring` press #1 = passive monitor, press #2 = armed AF, press #3 = off) or explicitly authorized during normal H.264 recording. RAW/custom recording and competing Canon AF modes remain blocked.
+- Every search enforces strict per-episode command budgets, an 8,000 ms safety timeout, cooperative `STOP`, and single-task ownership.
 
-- Contrast autofocus using SAD and Laplacian metrics.
-- Bounded hill-climbing search.
-- Configurable Step Size.
-- `Enable` remains off at module load; lens movement is always manual and bounded.
-- Read-only periodic Vlog Monitor with SAD/Laplacian, ROI, blur, and performance counters.
-- Movie Dry Run probe for normal H.264 recording; it never calls the lens adapter.
-- Diagnostic measurement and one-step focus command.
-- Runtime status plus one fixed-RAM telemetry record for score, timing, direction, step, state, error, and reason.
-- Optional persistent structured logging with a fixed RAM ring and disabled-by-default FIO consumer; no physical SD validation is claimed.
-- Reproducible host and ARM builds with Docker.
+---
+
+## Key Features
+
+- **Simple / Advanced Menu & Composable 32-Preset Matrix:** Independently choose **Preset** (`Vlog`, `Subject`, `Movement`, `Static`), **AF Profile** (`Stable`, `Balanced`, `Fast`, `Cinematic`), and **Lighting** (`Normal`, `Low Light`), with dynamic `*` (customized) and `PENDING` status markers.
+- **Step-2-Only `Vlog` & `Cinematic` Profiles:** All `Vlog` presets (`Stable`, `Balanced`, `Fast`, `Cinematic`) and all `Cinematic` scenarios constrain `Max Step = 2`, `Medium Step = 2`, and `Fine Step = 2`, eliminating slow, high-overshoot Step 3 jumps (`~351 ms` vs `~78 ms` for Step 2 on the EF 50mm f/1.8 STM).
+- **Independent `Far Focus` Recovery (`OFF`, `Fast`, `Cinematic`):**
+  - `Cinematic` (`Vlog` default and all `Cinematic` profiles): Step-2-only progressive recovery (`Far Budget = 16` default, configurable `4..24`).
+  - `Fast` (`Subject`/`Movement`/`Static` in `Stable`/`Balanced`/`Fast`): coarse Step 3 + Step 2 fine refinement (`Far Budget = 8` default).
+  - Gated on genuine low contrast or severe valid-reference loss + configurable `Far Flat Retry` (`OFF`, `1x`, `2x`, `3x`).
+- **EF 50mm f/1.8 STM Asymmetric Reversal Recovery:** Includes configurable `Peak Tolerance %` (soft-crest completion without spurious reversal), post-`BRACKET` uphill continuation, and single forward re-approach when a physical lens reversal jumps past peak worse than the preceding overshoot.
+- **`Learn Background` & LiveView Focus Map (`Vlog`):** Fixed-camera 9×7 coarse background scan (`Quick` 1 plane / `Standard` 7 planes / `Full` 17 planes) with perimeter exposure-drift rejection, partial-scan preservation on lens limit rejection, center-subject priority, and optional `ROI` / `Edges` / `Tracking` LiveView overlay.
+- **Configurable `Timing` & `Episode Cooldown`:** Independently configure `Sample Int` (`50..1000 ms`), `Post-Move Settle` (`50 / 80 / 120 ms`), and `Episode Cooldown` (`1000 / 750 / 500 / 300 / 200 ms`, defaulting to `1000 ms` across all presets to prevent premature hunting).
+- **Structured `AF Logging`:** `OFF`, `RAM Only` (exportable via `Save RAM Log`), `Auto Save`, `Diagnostic`, or `Custom` via a lockless MPSC RAM ring (256 records) and consumer-owned FIO task (`ML/LOGS/SMTHnnn.LOG`), plus `tools/analisar_af.py`.
+- **Standalone HTML Menu Simulator & Preset Timing Report:** Reproducible host tools to inspect menus (`tools/generate_menu.py`) and speed breakdowns (`tools/generate_preset_timing_report.py`).
+
+---
+
+## Preset Speed & Timing Report
+
+Full interactive dashboard with live phase timelines and sortable tables across all **32 preset combinations**:
+👉 **[Open Interactive Preset Speed & Timing Report (`docs/preset-timing-report.html`)](docs/preset-timing-report.html)**
+
+To regenerate locally into the authorized report directory (`artifacts/reports/preset-timing/preset-timing-report.html`):
+
+```powershell
+python -B tools/generate_preset_timing_report.py
+```
+
+### 1. Where Every Millisecond Goes (Canon EOS 600D / 1.0.2 + EF 50mm f/1.8 STM)
+
+The table below separates **directly measured hardware timings** (`logs/SMTH000..069` & recent Dec 29 sessions `logs/SMTH054..069`) from **code-defined timing constants** in `src/`.
+
+| Component / Phase | Measured HW Latency (SMTH054..069) | Code / Architectural Rule |
+|---|---|---|
+| **`lens_focus()` Step 2** | **78 ms median** (89.7 ms mean, IQR 71–111 ms, `n=7,484`; `80 ms` across all 70 logs `n=12,931`) | Synchronous blocking API call; used exclusively by `Vlog` and all `Cinematic` presets |
+| **`lens_focus()` Step 3** | **351 ms median** (346.0 ms mean, `n=533`; `352 ms` across all 70 logs `n=2,165`) | **~4.5× slower** per call than Step 2; allowed for `Subject`/`Movement`/`Static` (`Stable`/`Balanced`/`Fast`) when `score < ref/2` |
+| **Post-Move Settle + Read** | **58 ms median** (60.3 ms mean, p90 74 ms, `n=8,004`) | Nominal `50 ms` wait after `lens_focus()` returns, polled in `<= 20 ms` sleep slices |
+| **Total 1 Command Cycle** | **~136 ms clean** / **~150 ms amortized** (Step 2)<br>**~409 ms clean** / **~423 ms amortized** (Step 3) | Actuation + settle + VRAM read + amortized `SAMPLE_RETRY` overhead |
+| **Frame Retries (`SAMPLE_RETRY`)** | Flat **17.9%** (+57 ms med), Spike **3.7%** (+60 ms med), Light **1.3%** (+59 ms med) across `8,017` cmds | Re-reads `+50..100 ms` on flat plateau, `>50%` score jump/drop, or `>=32` mean luma jump |
+| **VRAM Measure (`SAD`)** | BG OFF: **0 ms med / 0.34 ms mean** (`n=382`)<br>BG ON: **2 ms med / 2.23 ms mean** (`n=167`) | 64×64 UYVY ROI (`Edge Assist` startup scan reads 3 windows once when center `SAD < 2048`) |
+| **Stationary Peak Confirm** | **106 ms median** (last command → `CONVERGED` `EPISODE_END`, `n=319`) | `CANDIDATE` requires **2 consecutive stationary** 50 ms post-settle checks before locking `HOLD` |
+| **Observed `CONVERGED` Episode** | **795 ms median** (IQR 611–1,032 ms, median 4 cmds, `n=319`) | **432 ms (59.9%) `lens_focus()`** vs **293 ms (40.1%) settle + retries + confirm** |
+| **Observed `SEARCH_LIMIT` Episode** | **1,534 ms median** (median 9 cmds, `n=206`) | **48.2% `lens_focus()`** vs **51.8% settle + retries** |
+| **Observed `Far Focus` Episode** | **796 ms median** (median 4 cmds, **456 ms** lens + **340 ms** wait/retries, `n=388`) | Triggered on low signal, severe loss (`< ref/2`), or `Far Flat Retry` (`1x/2x/3x`) |
+| **`HOLD` Exit Detection** | **~150–200 ms** at `50 ms` interval | 4 consecutive idle samples below `100 - HOLD Loss %` |
+| **Post-Converge / Cooldowns** | Converged lockout: **100 ms**<br>Non-converged `Episode Cooldown`: **1,000 ms** default (`200..1000 ms`)<br>Neutral / Acquire Backoff: **2,000 ms** | Neutral backoff triggers at `neutral_limit_streak >= 3`; episode hard timeout = **8,000 ms** |
+| **`Learn Background` Scan** | `Quick`: **~5.0 s** (0 moves)<br>`Standard`: **~6.5–7.2 s** (12 Step-2 moves)<br>`Full`: **~9.1–10.5 s** (32 Step-2 moves) | Includes fixed **5,000 ms** countdown (`5 × 1,000 ms`) to exit frame; `+100 ms` return waits |
+
+### 2. Preset Speed & Timing Summary Matrix (All 32 Presets)
+
+All 32 presets share `Metric = SAD`, `Sample Int = 50 ms`, `Post-Move Settle = 50 ms`, `Fine Step = 2`, `Spike Filter = ON`, and `Episode Cooldown = 1000 ms` (configurable `200..1000 ms`).
+
+**Lighting modifier (all 16 Scenario × Profile pairs below apply in both `Normal` and `Low Light`):**
+- **`Normal` (`lighting = 0`):** Base `HOLD Loss %`, `Edge Assist = OFF` (center 64×64 ROI).
+- **`Low Light` (`lighting = 1`):** **`+3%` looser `HOLD Loss %`** (slightly slower blur trigger on gradual drift) and **`Edge Assist = ON`** (one-time 3-window ~1–2 ms ROI check at monitor start if center `SAD < 2048`).
+
+| Scenario | Profile | Max / Fine Step | Budget (+4 AUTO) | Peak Tol / HOLD Loss (Normal \| Low Light) | HOLD Exit + `saf_resume` Confirm | Sudden-Drop Guard | 1 Cmd (Clean / Amort) | Modeled Blur-to-HOLD (4 Cmds: Mod \| Deep) | Far Focus (Budget, Flat Trigger) | Pre-Far Local+Cooldown Delay | Far Max Ceiling |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|
+| **Vlog** | **Stable** | `2 / 2` | `8` (+4) | `7%` / `30%` \| `33%` | `200 + 400 ms` | `1,500 ms` | `136 / 150 ms` | `1.31 s` \| `1.31 s` | `Cinematic` (`16`, `3x`) | `~9.63 s` | `~2.51 s` |
+| **Vlog** | **Balanced** | `2 / 2` | `8` (+4) | `5%` / `22%` \| `25%` | `200 + 200 ms` | `750 ms` | `136 / 150 ms` | `1.11 s` \| `1.11 s` | `Cinematic` (`16`, `2x`) | `~5.75 s` | `~2.51 s` |
+| **Vlog** | **Fast** | `2 / 2` | `8` (+4) | `4%` / `14%` \| `17%` | `200 + 0 ms` | `0 ms` | `136 / 150 ms` | `0.91 s` \| `0.91 s` | `Cinematic` (`16`, `1x`) | `~2.88 s` | `~2.51 s` |
+| **Vlog** | **Cinematic** | `2 / 2` | `8` (+4) | `5%` / `25%` \| `28%` | `200 + 250 ms` | `750 ms` | `136 / 150 ms` | `1.16 s` \| `1.16 s` | `Cinematic` (`16`, `2x`) | `~5.75 s` | `~2.51 s` |
+| **Subject** | **Stable** | `3 / 2` | `8` (+4) | `7%` / `22%` \| `25%` | `200 + 0 ms`* | `0 ms`* | `409 / 423 ms` | `0.91 s` \| `2.00 s` | `Fast` (`8`, `3x`) | `~16.18 s` | `~2.94 s` |
+| **Subject** | **Balanced** | `3 / 2` | `8` (+4) | `5%` / `15%` \| `18%` | `200 + 0 ms`* | `0 ms`* | `409 / 423 ms` | `0.91 s` \| `2.00 s` | `Fast` (`8`, `2x`) | `~10.12 s` | `~2.94 s` |
+| **Subject** | **Fast** | `3 / 2` | `8` (+4) | `4%` / `12%` \| `15%` | `200 + 0 ms`* | `0 ms`* | `409 / 423 ms` | `0.91 s` \| `2.00 s` | `Fast` (`8`, `1x`) | `~5.06 s` | `~2.94 s` |
+| **Subject** | **Cinematic** | `2 / 2` | `8` (+4) | `5%` / `25%` \| `28%` | `200 + 250 ms` | `750 ms` | `136 / 150 ms` | `1.16 s` \| `1.16 s` | `Cinematic` (`16`, `2x`) | `~5.75 s` | `~2.51 s` |
+| **Movement** | **Stable** | `3 / 2` | `10` (+4) | `7%` / `20%` \| `23%` | `200 + 0 ms`* | `0 ms`* | `409 / 423 ms` | `0.91 s` \| `2.00 s` | `Fast` (`8`, `3x`) | `~17.90 s` | `~2.94 s` |
+| **Movement** | **Balanced** | `3 / 2` | `10` (+4) | `5%` / `13%` \| `16%` | `200 + 0 ms`* | `0 ms`* | `409 / 423 ms` | `0.91 s` \| `2.00 s` | `Fast` (`8`, `2x`) | `~11.26 s` | `~2.94 s` |
+| **Movement** | **Fast** | `3 / 2` | `10` (+4) | `4%` / `10%` \| `13%` | `200 + 0 ms`* | `0 ms`* | `409 / 423 ms` | `0.91 s` \| `2.00 s` | `Fast` (`8`, `1x`) | `~5.63 s` | `~2.94 s` |
+| **Movement** | **Cinematic** | `2 / 2` | `10` (+4) | `5%` / `25%` \| `28%` | `200 + 250 ms` | `750 ms` | `136 / 150 ms` | `1.16 s` \| `1.16 s` | `Cinematic` (`16`, `2x`) | `~6.35 s` | `~2.51 s` |
+| **Static** | **Stable** | `3 / 2` | `8` (+4) | `7%` / `26%` \| `29%` | `200 + 0 ms`* | `0 ms`* | `409 / 423 ms` | `0.91 s` \| `2.00 s` | `Fast` (`8`, `3x`) | `~16.18 s` | `~2.94 s` |
+| **Static** | **Balanced** | `3 / 2` | `8` (+4) | `5%` / `19%` \| `22%` | `200 + 0 ms`* | `0 ms`* | `409 / 423 ms` | `0.91 s` \| `2.00 s` | `Fast` (`8`, `2x`) | `~10.12 s` | `~2.94 s` |
+| **Static** | **Fast** | `3 / 2` | `8` (+4) | `4%` / `16%` \| `19%` | `200 + 0 ms`* | `0 ms`* | `409 / 423 ms` | `0.91 s` \| `2.00 s` | `Fast` (`8`, `1x`) | `~5.06 s` | `~2.94 s` |
+| **Static** | **Cinematic** | `2 / 2` | `8` (+4) | `5%` / `25%` \| `28%` | `200 + 250 ms` | `750 ms` | `136 / 150 ms` | `1.16 s` \| `1.16 s` | `Cinematic` (`16`, `2x`) | `~5.75 s` | `~2.51 s` |
+
+\* *Code note (`smoothaf_vlog_profile()`): in `Subject`, `Movement`, and `Static`, `Stable`/`Balanced`/`Fast` inherit profile 2 hysteresis (`0 ms` `saf_resume` delay and `0 ms` sudden-drop guard), while `Cinematic` preserves its `250 ms` confirm delay and `750 ms` sudden-drop guard across all four scenarios. Modeled blur-to-HOLD totals scale per-step EF 50mm f/1.8 STM hardware medians (`SMTH054..069`); `Subject`/`Movement`/`Static` drop to Step 2 when `score >= ref/2` (`Mod`) and use Step 3 when `score < ref/2` (`Deep`).*
+
+---
 
 ## Compatibility
 
-Validated target:
+Validated hardware and software target:
 
-- Canon EOS 600D / Rebel T3i.
-- Canon firmware 1.0.2.
-- Magic Lantern Legacy Lua Fix.
-- Canon EF 50mm f/1.8 STM used in physical testing.
+- **Camera:** Canon EOS 600D / Rebel T3i
+- **Canon Firmware:** 1.0.2
+- **Magic Lantern:** Legacy Lua Fix tree
+- **Lens (physically tested):** Canon EF 50mm f/1.8 STM
 
-No compatibility claim is made for other cameras, firmware versions, Magic Lantern branches, or lenses.
+No compatibility claim is made for other camera bodies, firmware versions, Magic Lantern branches, or lenses.
+
+---
 
 ## Installation
 
-See [INSTALL.md](INSTALL.md) for the complete manual installation, checksum, backup, recovery and STOP/PANIC procedure. Make an SD-card backup first. Copy the verified release module manually to:
+See [INSTALL.md](INSTALL.md) for manual installation, SHA-256 verification, SD-card backup instructions, and `STOP` / emergency recovery.
 
-```text
-ML/MODULES/smoothaf.mo
-```
+1. Back up your SD card first.
+2. Copy your verified `smoothaf.mo` manually to `ML/MODULES/smoothaf.mo`.
+3. Never overwrite `AUTOEXEC.BIN`, Canon firmware, or the Magic Lantern loader. This repository never writes directly to SD cards.
 
-The Legacy loader accepts `.mo` files from `ML/MODULES` and derives the module name from the filename, so the renamed artifact must be named `smoothaf.mo`. Confirm that the module appears in the Magic Lantern module list before enabling it. This repository never copies files to the card automatically.
+To remove on any issue: power off the camera, delete `ML/MODULES/smoothaf.mo` from a computer or card reader, and reboot.
 
-On failure, power the camera off, remove the module using a computer or card reader, and boot without it. Do not replace `AUTOEXEC.BIN`, firmware, or the loader.
+---
 
-## Building
+## Building & Running Tests
 
 Requirements:
 
-- Windows PowerShell 5.1 or PowerShell 7.
-- Docker Desktop with a running daemon.
-- Docker Desktop with permission to build the `smoothaf-legacy-build:bookworm` image from `docker/Dockerfile`.
-- A compatible Magic Lantern Legacy Lua Fix source tree for integration.
-- The private `600D_102.SYM` file supplied separately by the camera owner. It is intentionally not tracked here.
+- Windows PowerShell 5.1 or PowerShell 7
+- Docker Desktop running with permission to build `smoothaf-legacy-build:bookworm` from `docker/Dockerfile`
+- A compatible Magic Lantern Legacy Lua Fix checkout and private `600D_102.SYM` symbol file for ARM builds (both intentionally untracked)
 
 From the repository root:
 
 ```powershell
-.\build-smoothaf.ps1              # opens interactive menu (build, ARM verify, tests, promote, validate)
-.\build-smoothaf.ps1 -Build       # non-interactive sequential release build (OBS OFF)
-.\build-smoothaf.ps1 -ArmVerify   # non-interactive ARM verification release build (OBS ON)
-.\build-smoothaf.ps1 -TestOnly    # run host tests only
-.\build-smoothaf.ps1 -PromoteVersion [-FromRelease v0.01]
+.\build-smoothaf.ps1              # opens interactive build/test/release manager menu
+.\build-smoothaf.ps1 -Build       # non-interactive sequential ARM release build (OBS OFF)
+.\build-smoothaf.ps1 -ArmVerify   # non-interactive ARM verification build (OBS ON)
+.\build-smoothaf.ps1 -TestOnly    # run host C tests and Python verification suite in Docker
+.\build-smoothaf.ps1 -PromoteVersion [-FromRelease v1.09]  # promote clean release to artifacts/versions/
+python -B tools/validate_artifacts.py                      # mandatory artifacts policy check
 ```
 
-Running `.\build-smoothaf.ps1` without flags opens an interactive menu that asks which action to run and, when promoting a version, lists all valid clean releases eligible to become the next `v<major>.0`. The build creates the Docker image, runs the host tests with `-TestOnly`, copies the project into a temporary Legacy tree, generates module strings, builds the ARM module with `make clean all` (never `nodep`), checks dependencies, and computes SHA-256. The build never accesses an SD card or modifies a Magic Lantern tree permanently. Every ARM build is published sequentially under `artifacts/releases/v<major>.<seq>/` (e.g., `v0.01`, `v0.02`), and promotion writes the authorized clean release to `artifacts/versions/v<major>.0/` (tracked in Git) while advancing `artifacts/VERSION`.
+Sequential ARM builds are stored locally under `artifacts/releases/v<major>.<seq>/` alongside `SHA256.txt`, `ARTIFACT_METADATA.md`, and the generated `smoothaf-menu.html` simulator. Clean promoted builds go to `artifacts/versions/v<major>.0/`. See [docs/ARTIFACTS_POLICY.md](docs/ARTIFACTS_POLICY.md).
 
-## Usage
+---
 
-1. Load the module and confirm that no lens movement occurs during loading.
-2. Confirm `Enable` is off.
-3. Use `Focus Tests > Measure` for a read-only measurement.
-4. Enable the module manually.
-5. Use `Focus Tests > Focus Step` for one controlled step.
-6. Set `Step Size` only after considering the tested-lens limitations.
-7. Use `Focus Test` only after the single-step path is stable.
-8. Read `Status` for score, timing, blocking reason, task result, and `lens_focus()` diagnostics.
-9. Use `Stop` when needed. A synchronous lens command already in flight may finish.
+## Usage (Simple Menu Quick Start)
 
-Do not unload or reload the module while a task is active.
+1. Load `smoothaf.mo` in LiveView and confirm `Enable` starts `OFF` with zero lens movement.
+2. Set **Preset** (`Vlog`, `Subject`, `Movement`, or `Static`), **AF Profile** (`Stable`, `Balanced`, `Fast`, or `Cinematic`), and **Lighting** (`Normal` or `Low Light`).
+3. *(Optional for fixed-camera `Vlog`)* Set `Settings -> Vlog Tracking -> Scan Mode` (`Quick`, `Standard`, or `Full`) and press `SET` on `Learn Background`, leaving the frame empty during the 5 s countdown until `READY`.
+4. Flip `Enable` to `ON`, press **Monitoring** once for passive contrast tracking (`HOLD` / score check), and press **Monitoring** a second time to arm autofocus (`AF ACTIVE`). Press a third time or select **STOP** to disarm and stop immediately.
+5. In `Settings -> AF Logging`, keep `RAM Only` (export with `Save RAM Log` after `STOP` and recording stopped) or `Auto Save` (`ML/LOGS/SMTHnnn.LOG`), and inspect sessions offline with `python -B tools/analisar_af.py <file.LOG>`.
 
-## Known Limitations
+---
 
-See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for the complete experimental-status, compatibility, Movie and recovery limitations.
+## HTML Menu Simulator & Build Diagnostics
 
-- Physical tests with the Canon EF 50mm f/1.8 STM found Step Size 3 working and stopping automatically.
-- Step Sizes 1 and 2 did not work in the recorded tests with that lens.
-- The search can fail when the lens starts very far out of focus.
-- `ACTIVE CONTINUOUS` is implemented as an explicitly experimental, bounded path; it is not stable, is not guaranteed to avoid hunting, and is not validated for normal use.
-- Other cameras, firmware versions, and lenses are not validated.
-- The module is experimental; static build validation does not prove runtime ABI compatibility or physical lens movement.
-- `lens_focus()` returning success does not by itself prove physical movement.
-- The v0.8.0-beta.1 continuous path remains experimental and must not be interpreted as stable or hunting-free.
-- The recorded physical tests reported successful module loading, working menus and micro-adjustments, but did not recover large focus-distance changes reliably.
-- Persistent logging and FIO export are optional, disabled by default, and not physically validated; runtime telemetry remains fixed-size RAM state.
-- The recorded EF 50mm f/1.8 STM tests used Step Size 3; Step Sizes 1 and 2 did not work in those tests.
-- Legacy HC and Adaptive HC results below are not a controlled same-scene comparison and do not establish that Adaptive HC is superior.
+- **Interactive Menu Simulator (`smoothaf-menu.html`):** Each new build generates an offline HTML simulator extracted directly from `src/smoothaf.c` so you can browse both `Simple` and `Advanced` menus and preview presets and overlays in a browser. To generate manually:
+  ```powershell
+  python -B tools/generate_menu.py artifacts\reports\menu-preview\smoothaf-menu.html
+  ```
+  In the interactive manager (`.\build-smoothaf.ps1`), option `[7]` builds a timestamped preview under `artifacts/reports/menu-preview/` without compiling ARM binaries.
+- **Build Logs:** Every `build-smoothaf.ps1` execution writes a diagnostic session log under `artifacts/reports/build-logs/`. Review log paths before sharing externally.
 
-### Recorded physical observations
+---
 
-These observations were supplied for an EOS 600D / Rebel T3i with firmware 1.0.2, Magic Lantern Legacy Lua Fix, EF 50mm f/1.8 STM, Step Size 3 and the Laplacian metric. They are not a controlled comparison:
+## Known Limitations & Safety Model
 
-| Mode | Result | Score | Best | Mean | Time | Commands | Reversals |
-|---|---|---:|---:|---:|---:|---:|---:|
-| Legacy HC | Search Limit | 2677 | 2877 | 74 | 1381 ms | 3 | 1 |
-| Adaptive HC | Search Limit | 3059 | 3087 | 55 | 2374 ms | 4 | 3 |
+See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full technical constraints:
 
-The module loaded on the camera, the menus worked and micro-adjustments were observed. Large changes in focus distance were not recovered reliably. These observations do not validate compatibility with other cameras, firmware, lenses or Legacy revisions.
+- Continuous AF modes (`ACTIVE` / `ACTIVE CONTINUOUS`) and H.264 Movie tracking remain experimental, bounded paths; optical lock accuracy depends on scene contrast, lens mechanics, and lighting stability.
+- Hardware timings and Step 2/Step 3 behavior above were measured specifically on a **Canon EF 50mm f/1.8 STM** on an **EOS 600D (1.0.2)**. Step Size 1 remains unconfirmed for automated motion on that lens; other lenses must be benchmarked before relying on these millisecond values.
+- `lens_focus()` runs synchronously; cooperative `STOP` waits for an already dispatched in-flight lens command to return. Never unload or reload the module while a task is active.
+- Host simulation suites validate deterministic C state machines and safety invariants; they do not emulate Canon optics or DryOS interrupt scheduling.
 
-## Roadmap
+---
 
-Possible future work, not implemented in this release:
+## Roadmap & Contributing
 
-- More systematic calibration across supported lenses.
-- Better recovery and diagnostics for out-of-focus starting positions.
-- Additional hardware validation across supported Legacy ports.
-- Improved packaging and release automation.
+- See [docs/ROADMAP.md](docs/ROADMAP.md) for future lens calibration, recovery refinements, and multi-camera validation goals.
+- Keep pull requests narrow, preserve the manual-enable and bounded-movement safety model, pass Docker host tests + `python -B tools/validate_artifacts.py`, and never commit SD-card backups, firmware dumps, or private `.SYM` tables. When filing issues, report camera body, firmware, Legacy revision, lens model, preset/step settings, Build ID, and `SMTHnnn.LOG` captures.
 
-## Contributing
+---
 
-Keep changes narrow and preserve the manual-activation and bounded-movement safety model. Run host tests and the full Docker build before submitting a change. Do not include SD-card backups, firmware dumps, private symbol tables, credentials, or personal build logs. Report the camera model, firmware, Magic Lantern revision, lens, Step Size, starting-focus condition, and exact diagnostic status when reporting a problem.
+## License & Acknowledgments
 
-## License
+SmoothAF integrates with Magic Lantern Legacy (`src/` headers, module loader, LiveView VRAM, tasks, semaphores, and `lens_focus()`). License and attribution obligations for surrounding Magic Lantern components must be reviewed before redistribution; see [docs/LICENSE-NOTES.md](docs/LICENSE-NOTES.md).
 
-SmoothAF is derived from code intended to integrate with Magic Lantern Legacy. License and attribution obligations for surrounding Magic Lantern APIs and copied or adapted components must be reviewed before redistribution. This repository does not add a new project license until those obligations are confirmed. See `docs/LICENSE-NOTES.md`.
-
-## Acknowledgments
-
-SmoothAF acknowledges the Magic Lantern project and its Legacy Lua Fix ecosystem. The module relies on Magic Lantern interfaces including menu registration, LiveView VRAM access, task creation, semaphores, and `lens_focus()`.
-
-Useful references:
-
+References:
 - [Magic Lantern](https://www.magiclantern.fm/)
 - [Magic Lantern source repository](https://github.com/reticulatedpines/magiclantern_simplified)
 - [SmoothAF issue tracker](https://github.com/ShogunBP/SmoothAF/issues)
-
-### Simulador de menu
-
-As novas releases incluem `smoothaf-menu.html`, gerado a partir do menu em
-`src/smoothaf.c`. Abra o arquivo no navegador para navegar pelo menu e simular
-os overlays. Valores iniciais, presets e estados são aproximados: o HTML não
-controla a câmera nem mostra dados reais. Para gerar manualmente:
-
-```sh
-python -B tools/generate_menu.py caminho/para/smoothaf-menu.html
-```
-
-Ao promover uma release, o HTML daquela release é copiado sem regeneração.
-Releases anteriores sem HTML podem ser promovidas normalmente, com aviso.
-O simulador é incluído como anexo ao publicar uma versão no GitHub quando
-estiver presente. Se a estrutura ou os limites no código mudarem, o gerador
-pode exigir atualização e o build interromperá a geração da release.
-
-### Diagnostico do gerenciador de builds
-
-Cada execucao tenta gravar um registro em `artifacts/reports/build-logs/` (ou
-no caminho equivalente dentro de `-ArtifactsRoot`). O caminho aparece no inicio.
-O registro inclui mensagens e erros exibidos na sessao; revise seu conteudo
-antes de compartilha-lo, pois pode conter caminhos locais e dados do repositorio.
-Erros de comandos do GitHub indicam a etapa, codigo de saida e mensagem do CLI.
-No menu interativo, a tela aguarda Enter apos consultar/publicar versoes ou
-apresentar um erro. Em modo nao interativo, erros retornam codigo de saida 1.
-
-O menu interativo possui a opção **[7] Gerar simulador HTML do menu**. Ela
-não compila o módulo e grava uma nova prévia em `artifacts/reports/menu-preview/`,
-com commit, indicador dirty quando aplicável, data e identificador no nome.
-As releases novas geram sua própria cópia em `artifacts/releases/<tag>/smoothaf-menu.html`;
-a promoção a copia para `artifacts/versions/<tag>/smoothaf-menu.html`.
-Releases antigas sem esse arquivo não recebem uma cópia retroativa.
-
-### Simple / Advanced menu
-
-See [menu redesign and test report](docs/MENU-REDESIGN.md) for the scenario/profile/lighting matrix, monitoring workflow, persistence, and validation limits.

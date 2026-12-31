@@ -58,8 +58,8 @@ def test_menu_shape_and_lifecycle():
     assert 'smoothaf_adaptive_stages_pending_flag' in source
     assert source.count('CONFIG_INT(') == source.count('MODULE_CONFIG(')
     assert 'static CONFIG_INT("smoothaf.overlay_enabled", smoothaf_overlay_enabled, 0);' in source
-    assert source.count('CONFIG_INT(') == 50
-    assert source.count('MODULE_CONFIG(') == 50
+    assert source.count('CONFIG_INT(') == 55
+    assert source.count('MODULE_CONFIG(') == 55
     assert 'smoothaf_overlay_enabled = smoothaf_overlay_enabled ? 1 : 0;' in source
     assert 'smoothaf_overlay_deinitializing = 1;' in source
 
@@ -73,10 +73,12 @@ def test_menu_shape_and_lifecycle():
     classic = menu.split('{ .name = "Classic AF"', 1)[1].split('    { .name = "Timing"', 1)[0]
     for name in ('"AF Direction"', '"AF Metric"', '"Adaptive Budget"', '"Extreme Travel"',
                  '"Medium Step"', '"Fine Step"', '"Far Focus Recovery"',
+                 '"Far Budget"', '"Far Flat Retry"',
                  '"Current Block"', '"Last EP Reason"'):
         assert name in smart
     for name in ('"Classic Controller"', '"AF Direction"', '"AF Metric"', '"Vlog Step"', '"AF CMD Limit"',
-                 '"Far Focus Recovery"', '"Classic Status"', '"CMDs Used / Left"',
+                 '"Far Focus Recovery"', '"Far Budget"', '"Far Flat Retry"',
+                 '"Classic Status"', '"CMDs Used / Left"',
                  '"Current Block"', '"Last EP Reason"'):
         assert name in classic
 
@@ -88,6 +90,7 @@ def test_menu_shape_and_lifecycle():
     assert 'CONFIG_INT("smoothaf.logger_enabled", smoothaf_logger_enabled, 1)' in source
     timing = menu.split('{ .name = "Timing"', 1)[1].split('    { .name = "Focus Tests"', 1)[0]
     for name in ('"Monitor Interval"', '"Configured Interval"', '"Post-Move Settle"',
+                 '"Episode Cooldown"',
                  '"Actual Interval"', '"Processing Duration"', '"Average Duration"',
                  '"Maximum Duration"'):
         assert name in timing

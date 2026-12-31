@@ -85,6 +85,27 @@ static void test_scene(void)
         saf_edges(&f,&v,SMOOTHAF_METRIC_SAD);
         for (int j=0;j<64;j++) assert(!v.edges[j]);
     }
+    /* Bottom row occlusion (shirt/chair) + mild global drift must not trigger
+     * exposure_uncertain, and central face must reclaim focus from a lateral chair wing. */
+    s=(struct saf_scene){.target=-1,.count=1};
+    for (int i=0;i<63;i++) s.bank[0].cell[i].y=155;
+    s.frame=s.bank[0];
+    for (int i=0;i<54;i++) s.frame.cell[i].y+=20;
+    for (int i=54;i<63;i++) s.frame.cell[i].y=15;
+    s.frame.cell[31].y=105;
+    s.frame.cell[32].y=105;
+    s.frame.cell[28].y=25;
+    s.frame.cell[37].y=25;
+    saf_match(&s,1);
+    assert(!s.exposure_uncertain && !s.uncertain_streak);
+    for (int k=0;k<4;k++) saf_match(&s,1);
+    assert(!s.missing && s.target==31);
+    /* If target was stuck on lateral cell 29 (dx=2), center foreground reclaims it. */
+    s.target=29;
+    s.frame.cell[29].y=25;
+    s.frame.cell[30].y=105;
+    for (int k=0;k<5;k++) saf_match(&s,1);
+    assert(s.target==31);
     f.pitch--;
     assert(!saf_capture(&f,&s.frame));
 }

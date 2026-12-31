@@ -176,6 +176,8 @@ static CONFIG_INT("smoothaf.monitor_interval", smoothaf_monitor_interval,
                  SMOOTHAF_MONITOR_INTERVAL_DEFAULT);
 static CONFIG_INT("smoothaf.post_move_settle", smoothaf_post_move_settle,
                   SMOOTHAF_POST_MOVE_SETTLE_DEFAULT);
+static CONFIG_INT("smoothaf.ep_cooldown", smoothaf_ep_cooldown,
+                  SMOOTHAF_EP_COOLDOWN_1000);
 static CONFIG_INT("smoothaf.vlog_episode_limit", smoothaf_vlog_episode_limit,
                  SMOOTHAF_VLOG_AF_DEFAULT_EPISODE_LIMIT);
 static CONFIG_INT("smoothaf.vlog_af_mode", smoothaf_vlog_af_mode,
@@ -201,11 +203,15 @@ static CONFIG_INT("smoothaf.spike_filter", smoothaf_spike_filter, 1);
 static CONFIG_INT("smoothaf.smart_peak", smoothaf_smart_peak, 5);
 static CONFIG_INT("smoothaf.smart_loss", smoothaf_smart_loss, 15);
 static CONFIG_INT("smoothaf.smart_far", smoothaf_smart_far, 1);
+static CONFIG_INT("smoothaf.smart_far_budget", smoothaf_smart_far_budget, 16);
+static CONFIG_INT("smoothaf.smart_far_flat", smoothaf_smart_far_flat, 2);
 static CONFIG_INT("smoothaf.smart_max", smoothaf_smart_max, 3);
 static CONFIG_INT("smoothaf.classic_peak", smoothaf_classic_peak, 5);
 static CONFIG_INT("smoothaf.classic_loss", smoothaf_classic_loss, 15);
 static CONFIG_INT("smoothaf.classic_min", smoothaf_classic_min, 2);
 static CONFIG_INT("smoothaf.far_focus_recovery", smoothaf_far_focus_recovery, 0);
+static CONFIG_INT("smoothaf.far_budget", smoothaf_far_budget, 8);
+static CONFIG_INT("smoothaf.far_flat", smoothaf_far_flat, 2);
 static CONFIG_INT("smoothaf.d1_cadence_ms", smoothaf_d1_cadence_ms, 100);
 
 /* RAM capture defaults on. Respect a saved OFF preference. */
@@ -1930,6 +1936,14 @@ static void smoothaf_vlog_configure_adaptive_episode(int blur_confirmed,
     af->peak_pct = adaptive_enabled ? smoothaf_smart_peak : smoothaf_classic_peak;
     if (af->peak_pct < 1 || af->peak_pct > 10) af->peak_pct = 5;
     af->far_enabled = smoothaf_far_effective(adaptive_enabled ? smoothaf_smart_far : smoothaf_far_focus_recovery, floor, ceiling);
+    af->far_budget = smoothaf_recovery_clamp_budget(
+        adaptive_enabled ? smoothaf_smart_far_budget : smoothaf_far_budget,
+        af->far_enabled);
+    af->episode_cooldown_ms = smoothaf_ep_cooldown_ms_for(smoothaf_ep_cooldown);
+    {
+        int far_flat = adaptive_enabled ? smoothaf_smart_far_flat : smoothaf_far_flat;
+        af->far_flat_trigger = (far_flat >= 0 && far_flat <= 3) ? far_flat : 0;
+    }
     smoothaf_monitor.loss_pct = af->continuous_armed
         ? (loss >= 10 && loss <= 40 ? loss : 15) : 0;
     if (adaptive_enabled)
@@ -3261,10 +3275,12 @@ static void smoothaf_tracking_preset_apply(void)
     smoothaf_post_move_settle = SMOOTHAF_POST_MOVE_SETTLE_50;
     smoothaf_vlog_direction = SMOOTHAF_VLOG_DIRECTION_AUTO;
     smoothaf_vlog_algorithm = SMOOTHAF_ALGORITHM_CURRENT_VLOG;
-    smoothaf_vlog_metric = p.low_light ? SMOOTHAF_METRIC_SAD : SMOOTHAF_METRIC_LAPLACIAN;
+    smoothaf_vlog_metric = SMOOTHAF_METRIC_SAD;
     smoothaf_smart_peak = p.peak;
     smoothaf_smart_loss = p.loss;
     smoothaf_smart_far = p.far_mode;
+    smoothaf_smart_far_budget = p.far_budget;
+    smoothaf_smart_far_flat = p.far_flat;
     smoothaf_extreme_step = p.travel;
     smoothaf_smart_max = smoothaf_medium_step = p.max_step;
     smoothaf_fine_step = 2;
@@ -3274,6 +3290,8 @@ static void smoothaf_tracking_preset_apply(void)
     smoothaf_spike_filter = 1;
     smoothaf_monitor_interval = SMOOTHAF_MONITOR_INTERVAL_50;
     smoothaf_monitor.interval_index = smoothaf_monitor_interval;
+    smoothaf_ep_cooldown = SMOOTHAF_EP_COOLDOWN_1000;
+    smoothaf_vlog_af.episode_cooldown_ms = smoothaf_ep_cooldown_ms_for(smoothaf_ep_cooldown);
     smoothaf_vlog_af_mode = SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS;
     smoothaf_vlog_algorithm_apply_at_episode_boundary();
     smoothaf_controller_selection_refresh();
@@ -3366,6 +3384,7 @@ static void smoothaf_monitor_task(void)
     smoothaf_scene.have_previous=smoothaf_scene.streak=smoothaf_scene.product=smoothaf_scene.occupied=0;
     smoothaf_scene.missing=1;
     smoothaf_scene.missing_streak=0;
+    smoothaf_scene.uncertain_streak=0;
     int previous_tracking = SMOOTHAF_TRACK_OTHER;
     int origin_peak;
     struct smoothaf_monitor_sample sample;
@@ -3509,7 +3528,7 @@ static void smoothaf_monitor_task(void)
             smoothaf_vlog_af.neutral_limit_streak=0;
         }
         if (valid && smoothaf_scene_active) {
-            int missing=smoothaf_scene.missing || smoothaf_scene.matched<0 || smoothaf_scene.exposure_uncertain;
+            int missing=smoothaf_scene.missing || smoothaf_scene.matched<0 || smoothaf_scene.uncertain_streak>=3;
             if (missing!=smoothaf_scene_lost || last_match<0 ||
                 (completed-last_match_ms>=1000 && smoothaf_abs(last_match-smoothaf_scene.similarity)>=10)) {
                 last_match=smoothaf_scene.similarity;
@@ -3653,7 +3672,20 @@ static void smoothaf_monitor_task(void)
             /* Observe the exposure independently of the STM command result.
              * The sample is incorporated into the environmental reference only
              * after the controller has classified its own result. */
-            post_move_lighting = sample.valid &&
+            int mean_delta = smoothaf_abs(sample.mean - smoothaf_monitor.reference_mean);
+            int subject_albedo_ok = smoothaf_vlog_af.armed && sample.confident &&
+                mean_delta < SMOOTHAF_MONITOR_LIGHT_DELTA * 2 &&
+                (smoothaf_vlog_af.auto_probe_done
+                 ? sample.score > smoothaf_vlog_af.best + smoothaf_deadband(smoothaf_vlog_af.best)
+                 : sample.score >= SMOOTHAF_MIN_SCORE * 4);
+            if (subject_albedo_ok && smoothaf_monitor.have_reference)
+                smoothaf_monitor.reference_mean = sample.mean;
+            if (subject_albedo_ok && !smoothaf_vlog_af.auto_probe_done) {
+                smoothaf_vlog_af.auto_probe_min_mean = sample.mean;
+                smoothaf_vlog_af.auto_probe_max_mean = sample.mean;
+                smoothaf_vlog_af.auto_probe_lighting_valid = 1;
+            }
+            post_move_lighting = sample.valid && !subject_albedo_ok &&
                 smoothaf_monitor_lighting_changed(&smoothaf_monitor, sample.mean);
             smoothaf_monitor_schedule_after(&smoothaf_monitor, completed);
         }
@@ -4238,6 +4270,7 @@ static void smoothaf_monitor_task(void)
                 acquire_continuous, sample.confident);
             if (!acquire_continuous && valid_ref && smoothaf_vlog_af.adaptive_enabled &&
                 smoothaf_vlog_af.step_floor==2 && profile!=2 && !product &&
+                !smoothaf_vlog_af.neutral_limit_streak &&
                 score*100>=smoothaf_monitor.reference*(profile?50:30)) {
                 smoothaf_vlog_af.step_ceiling=2;
                 smoothaf_vlog_af.adaptive_medium_step=smoothaf_vlog_af.adaptive_initial_step=2;
@@ -4325,9 +4358,10 @@ static void smoothaf_monitor_task(void)
                 smoothaf_vlog_af.acquisition_epoch =
                     smoothaf_monitor.reference_epoch;
         }
-        int far_reason=smoothaf_far_reason(smoothaf_vlog_af.far_enabled, sample.score,
+        int far_reason=smoothaf_far_reason_for(smoothaf_vlog_af.far_enabled, sample.score,
             smoothaf_monitor.reference,valid_ref,loss,blurred,
-            smoothaf_vlog_af.neutral_limit_streak>0,
+            smoothaf_vlog_af.neutral_limit_streak,
+            smoothaf_vlog_af.far_flat_trigger,
             suspect_lighting || smoothaf_monitor.state==SMOOTHAF_MONITOR_UNCERTAIN);
         if (!recovery_active && smoothaf_vlog_af.armed &&
             smoothaf_vlog_af.mode != SMOOTHAF_VLOG_AF_DRY_RUN &&
@@ -4354,7 +4388,8 @@ static void smoothaf_monitor_task(void)
                 if (smoothaf_vlog_af.auto_probe_enabled && far_preferred &&
                     far_epoch==smoothaf_monitor.reference_epoch) dir=far_preferred;
                 smoothaf_vlog_af.auto_probe_done=1;
-                smoothaf_decision(SMOOTHAF_PERSIST_LOG_FAR_REASON,far_reason==1?0:2,
+                smoothaf_decision(SMOOTHAF_PERSIST_LOG_FAR_REASON,
+                    far_reason==1 ? (smoothaf_recovery_should_start(smoothaf_vlog_af.far_enabled, score) ? 0 : 1) : 2,
                     score,smoothaf_monitor.reference,loss,profile,product);
                 smoothaf_decision(SMOOTHAF_PERSIST_LOG_FAR_START,sample.score,
                     smoothaf_vlog_af.neutral_limit_streak,dir,smoothaf_monitor.roi_side,
@@ -5333,6 +5368,7 @@ publish:
     smoothaf_scene.prior_size=0;
     smoothaf_scene.missing=1;
     smoothaf_scene.missing_streak=0;
+    smoothaf_scene.uncertain_streak=0;
     smoothaf_scene.streak=smoothaf_scene.have_previous=smoothaf_scene.product=0;
     smoothaf_bg_use=1;
 stop:
@@ -6933,11 +6969,14 @@ static int smoothaf_preset_matches(void)
         smoothaf_smart_peak == p.peak && smoothaf_smart_loss == p.loss &&
         smoothaf_extreme_step == p.travel && smoothaf_adaptive_budget == p.budget &&
         smoothaf_edge_assist == p.low_light &&
-        smoothaf_vlog_metric == (p.low_light ? SMOOTHAF_METRIC_SAD : SMOOTHAF_METRIC_LAPLACIAN) &&
+        smoothaf_vlog_metric == SMOOTHAF_METRIC_SAD &&
         smoothaf_smart_max == p.max_step && smoothaf_medium_step == p.max_step && smoothaf_fine_step == 2 &&
-        smoothaf_smart_far == p.far_mode && smoothaf_spike_filter &&
+        smoothaf_smart_far == p.far_mode &&
+        smoothaf_smart_far_budget == p.far_budget &&
+        smoothaf_smart_far_flat == p.far_flat && smoothaf_spike_filter &&
         smoothaf_monitor_interval == SMOOTHAF_MONITOR_INTERVAL_50 &&
         smoothaf_post_move_settle == SMOOTHAF_POST_MOVE_SETTLE_50 &&
+        smoothaf_ep_cooldown == SMOOTHAF_EP_COOLDOWN_1000 &&
         smoothaf_operation_mode == SMOOTHAF_OPERATION_AUTO &&
         smoothaf_vlog_direction == SMOOTHAF_VLOG_DIRECTION_AUTO &&
         smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS;
@@ -7988,6 +8027,13 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "Far Focus Recovery", .priv = &smoothaf_smart_far,
           .max = 2, .choices = CHOICES("OFF", "Fast", "Cinematic"), .update = smoothaf_vlog_recovery_update,
           .help = "Severe blur only: Fast uses 3 then 2; Cinematic uses only 2." },
+        { .name = "Far Budget", .priv = &smoothaf_smart_far_budget,
+          .min = SMOOTHAF_RECOVERY_MIN_COMMANDS, .max = SMOOTHAF_RECOVERY_MAX_COMMANDS,
+          .unit = UNIT_DEC,
+          .help = "Maximum Far Focus recovery commands (4..24)." },
+        { .name = "Far Flat Retry", .priv = &smoothaf_smart_far_flat,
+          .max = 3, .choices = CHOICES("OFF", "1x", "2x", "3x"),
+          .help = "Flat local searches before Far Focus can start without severe ref drop." },
         { .name = "Spike Filter", .priv = &smoothaf_spike_filter, .max = 1,
           .help = "Recheck a sudden sharpness gain once before moving again." },
         { .name = "Edge Assist Exp", .priv = &smoothaf_edge_assist, .max = 1,
@@ -8061,6 +8107,13 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "Far Focus Recovery", .priv = &smoothaf_smart_far,
           .max = 2, .choices = CHOICES("OFF", "Fast", "Cinematic"), .update = smoothaf_vlog_recovery_update,
           .help = "Severe blur only: Fast uses 3 then 2; Cinematic uses only 2." },
+        { .name = "Far Budget", .priv = &smoothaf_smart_far_budget,
+          .min = SMOOTHAF_RECOVERY_MIN_COMMANDS, .max = SMOOTHAF_RECOVERY_MAX_COMMANDS,
+          .unit = UNIT_DEC,
+          .help = "Maximum Far Focus recovery commands (4..24)." },
+        { .name = "Far Flat Retry", .priv = &smoothaf_smart_far_flat,
+          .max = 3, .choices = CHOICES("OFF", "1x", "2x", "3x"),
+          .help = "Flat local searches before Far Focus can start without severe ref drop." },
         { .name = "Budget Status", .update = smoothaf_adaptive_budget_status_update,
           .help = "Configured/effective snapshot, physical commands used/left, stage, selected step and sent step." },
         { .name = "Stage / Step Status", .update = smoothaf_adaptive_budget_status_update },
@@ -8112,6 +8165,13 @@ static struct menu_entry smoothaf_menu[] =
         { .name = "Far Focus Recovery", .priv = &smoothaf_far_focus_recovery,
           .max = 2, .choices = CHOICES("OFF", "Fast", "Cinematic"), .update = smoothaf_vlog_recovery_update,
           .help = "Severe blur only: Fast uses 3 then 2; Cinematic uses only 2." },
+        { .name = "Far Budget", .priv = &smoothaf_far_budget,
+          .min = SMOOTHAF_RECOVERY_MIN_COMMANDS, .max = SMOOTHAF_RECOVERY_MAX_COMMANDS,
+          .unit = UNIT_DEC,
+          .help = "Maximum Far Focus recovery commands (4..24)." },
+        { .name = "Far Flat Retry", .priv = &smoothaf_far_flat,
+          .max = 3, .choices = CHOICES("OFF", "1x", "2x", "3x"),
+          .help = "Flat local searches before Far Focus can start without severe ref drop." },
         { .name = "Classic Status", .update = smoothaf_classic_status_update },
         { .name = "CMDs Used / Left", .update = smoothaf_classic_commands_update },
         { .name = "AF Result", .update = smoothaf_vlog_af_result_update },
@@ -8132,6 +8192,10 @@ static struct menu_entry smoothaf_menu[] =
           .choices = CHOICES("50 ms", "80 ms", "120 ms"),
           .update = smoothaf_post_move_settle_update,
           .help = "Validity window after lens movement; physical cooldown stays 80 ms." },
+        { .name = "Episode Cooldown", .priv = &smoothaf_ep_cooldown,
+          .min = SMOOTHAF_EP_COOLDOWN_1000, .max = SMOOTHAF_EP_COOLDOWN_200,
+          .choices = CHOICES("1000 ms", "750 ms", "500 ms", "300 ms", "200 ms"),
+          .help = "Pause after an episode that did not lock focus. Default 1000 ms." },
         { .name = "Actual Interval", .update = smoothaf_monitor_actual_interval_update },
         { .name = "Processing Duration", .update = smoothaf_monitor_last_duration_update },
         { .name = "Average Duration", .update = smoothaf_monitor_average_duration_update },
@@ -8372,9 +8436,20 @@ static void smoothaf_menu_visibility(void)
         {
             struct menu_entry *entries = smoothaf_menu[i].children;
             int smart = smoothaf_adaptive_stages && smoothaf_vlog_algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG;
-            entries[1].priv = smart ? &smoothaf_smart_peak : &smoothaf_classic_peak;
-            entries[2].priv = smart ? &smoothaf_smart_loss : &smoothaf_classic_loss;
-            entries[3].priv = smart ? &smoothaf_smart_far : &smoothaf_far_focus_recovery;
+            for (unsigned j = 0; entries[j].name || entries[j].select || entries[j].priv || entries[j].update; j++)
+            {
+                if (!entries[j].name) continue;
+                if (!strcmp(entries[j].name, "Peak Tolerance %"))
+                    entries[j].priv = smart ? &smoothaf_smart_peak : &smoothaf_classic_peak;
+                else if (!strcmp(entries[j].name, "HOLD Loss %"))
+                    entries[j].priv = smart ? &smoothaf_smart_loss : &smoothaf_classic_loss;
+                else if (!strcmp(entries[j].name, "Far Focus Recovery"))
+                    entries[j].priv = smart ? &smoothaf_smart_far : &smoothaf_far_focus_recovery;
+                else if (!strcmp(entries[j].name, "Far Budget"))
+                    entries[j].priv = smart ? &smoothaf_smart_far_budget : &smoothaf_far_budget;
+                else if (!strcmp(entries[j].name, "Far Flat Retry"))
+                    entries[j].priv = smart ? &smoothaf_smart_far_flat : &smoothaf_far_flat;
+            }
         }
     }
 }
@@ -8692,9 +8767,11 @@ static unsigned int smoothaf_init(void)
                          ? SMOOTHAF_HC_ADAPTIVE : SMOOTHAF_HC_LEGACY;
     smoothaf_monitor_interval = smoothaf_monitor_normalize_interval(smoothaf_monitor_interval);
     smoothaf_post_move_settle = smoothaf_post_move_settle_normalize(smoothaf_post_move_settle);
+    smoothaf_ep_cooldown = smoothaf_ep_cooldown_normalize(smoothaf_ep_cooldown);
     smoothaf_monitor.interval_index = smoothaf_monitor_interval;
     smoothaf_vlog_af_set_post_move_settle(
         &smoothaf_vlog_af, smoothaf_post_move_settle_ms(smoothaf_post_move_settle));
+    smoothaf_vlog_af.episode_cooldown_ms = smoothaf_ep_cooldown_ms_for(smoothaf_ep_cooldown);
     (void)smoothaf_d1_cadence_value();
     if (smoothaf_scan_mode<0 || smoothaf_scan_mode>2) smoothaf_scan_mode=1;
     if (smoothaf_focus_map<0 || smoothaf_focus_map>3) smoothaf_focus_map=0;
@@ -8703,6 +8780,10 @@ static unsigned int smoothaf_init(void)
     if (smoothaf_scenario < 0 || smoothaf_scenario > 3) smoothaf_scenario = 0;
     if (smoothaf_profile < 0 || smoothaf_profile > 3) smoothaf_profile = 0;
     smoothaf_lighting = !!smoothaf_lighting;
+    smoothaf_smart_far_budget = smoothaf_recovery_clamp_budget(smoothaf_smart_far_budget, smoothaf_smart_far);
+    smoothaf_far_budget = smoothaf_recovery_clamp_budget(smoothaf_far_budget, smoothaf_far_focus_recovery);
+    if (smoothaf_smart_far_flat < 0 || smoothaf_smart_far_flat > 3) smoothaf_smart_far_flat = 2;
+    if (smoothaf_far_flat < 0 || smoothaf_far_flat > 3) smoothaf_far_flat = 2;
     /* Preserve prior AF configuration across migration. The user applies a
      * preset explicitly; a mismatch is shown as CUSTOM (*). */
     smoothaf_menu_visibility();
@@ -8829,6 +8910,7 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(smoothaf_operation_mode)
     MODULE_CONFIG(smoothaf_monitor_interval)
     MODULE_CONFIG(smoothaf_post_move_settle)
+    MODULE_CONFIG(smoothaf_ep_cooldown)
     MODULE_CONFIG(smoothaf_vlog_episode_limit)
     MODULE_CONFIG(smoothaf_scan_mode)
     MODULE_CONFIG(smoothaf_focus_map)
@@ -8838,11 +8920,15 @@ MODULE_CONFIGS_START()
     MODULE_CONFIG(smoothaf_smart_peak)
     MODULE_CONFIG(smoothaf_smart_loss)
     MODULE_CONFIG(smoothaf_smart_far)
+    MODULE_CONFIG(smoothaf_smart_far_budget)
+    MODULE_CONFIG(smoothaf_smart_far_flat)
     MODULE_CONFIG(smoothaf_smart_max)
     MODULE_CONFIG(smoothaf_classic_peak)
     MODULE_CONFIG(smoothaf_classic_loss)
     MODULE_CONFIG(smoothaf_classic_min)
     MODULE_CONFIG(smoothaf_far_focus_recovery)
+    MODULE_CONFIG(smoothaf_far_budget)
+    MODULE_CONFIG(smoothaf_far_flat)
     MODULE_CONFIG(smoothaf_d1_cadence_ms)
     MODULE_CONFIG(smoothaf_logger_enabled)
     MODULE_CONFIG(smoothaf_logger_max_file_kb)

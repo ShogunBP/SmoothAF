@@ -1,48 +1,25 @@
 # Changelog
 
-## Unreleased — Cinematic AF and progressive recovery
+## Unreleased — Vlog Step-2, EF 50mm STM Reversal Fix, Timing Report & Docs Cleanup
 
-- Add Step-2-only Cinematic profile and independently selectable OFF/Fast/Cinematic Far Focus for Smart and Classic.
-- Gate distant recovery on actual low score or severe loss, keep direction on improvement, reserve and verify return to the estimated peak.
-- Learn Background captures the starting plane first and retains complete planes on an ambiguous lens rejection without retrying the motor. Improve background matching under exposure drift and target persistence.
-- Extend menu simulator, contextual hints and log diagnostics. Host tests only; physical and ARM validation remain pending.
+- **Vlog Step-2-Only Presets:** Removed Step 3 from all `Vlog` presets (`Stable`, `Balanced`, `Fast`, `Cinematic`), standardizing `Vlog` on `Max Step = 2`, `Far Focus = Cinematic`, and `Far Budget = 16`.
+- **EF 50mm f/1.8 STM Asymmetric Reversal Fix:** Added `Peak Tolerance %` soft-crest completion, post-`BRACKET` uphill continuation, and single forward re-approach (`reapproach_active` / `reapproached`) when a reversal jumps past peak worse than the preceding overshoot.
+- **Configurable `Episode Cooldown`:** Added `Episode Cooldown` (`1000`, `750`, `500`, `300`, `200 ms`; default `1000 ms`) in `Timing` to balance retry speed against hunting.
+- **Environmental Albedo Guard:** Broadened `subject_albedo_ok` during `AUTO_PROBE` so moderate luminance shifts (`mean_delta < 64`) with solid texture do not trigger false `ENVIRONMENTAL` aborts.
+- **Preset Speed & Timing Report:** Added `tools/generate_preset_timing_report.py` and the interactive EOS 600D-themed report (`docs/preset-timing-report.html`) covering all 32 presets and real `SMTH054..069` hardware baselines.
+- **Documentation & Multilingual READMEs:** Reorganized `docs/` (public) vs `docs/dev/` (`phases/`, `audits/`, `studies/`, `reports/`), updated `INSTALL.md`, `KNOWN_ISSUES.md`, `docs/ROADMAP.md`, and published synchronized `README.md` (EN), `README.pt-BR.md` (PT-BR), and `README.es.md` (ES).
 
-## SmoothAF v0.8.0-beta.1 — Experimental pre-release
+## SmoothAF v1.0 — Promoted Clean Release
 
-- Prepared the public source tree for the v0.8.0-beta.1 pre-release without publishing private Legacy dependencies, camera symbols, local logs or historical build artifacts.
-- Preserved the bounded AF, monitor, diagnostics, task-lifecycle and logger implementation from the physically tested v0.8 candidate.
-- Added explicit documentation for manual installation, checksum verification, SD-card backup, recovery and cooperative STOP/PANIC behavior.
-- The release artifact is `smoothaf.mo`, Build ID `31912f4d2e08-600D.102`, SHA-256 `494aa507f44dccf8e7403b0106cf7c6bfa8b91f5c0f36a13720c2d9708f28a4c`, size `131444` bytes.
-- The artifact was built from source commit `31912f4d2e089b320b4664eac92ae665e4521f17`; repository hygiene was committed separately as `90a21851624a1474195607d49e44ad49aa8235a4`.
-- `ACTIVE CONTINUOUS`, Movie Active and recovery remain experimental. They are not stable or hunting-free features and are not generalized compatibility claims.
+- Promoted clean release [`artifacts/versions/v1.0/`](artifacts/versions/v1.0/ARTIFACT_METADATA.md) (`Build ID: f7720686b95b-600D.102`, `SHA-256: bb5d11c0a3ed1d956343ac0d5eb6fcb4fa1278fc9644747b0b10f7300ce85091`, size `192108` bytes).
+- Added Simple / Advanced menu architecture with 32 composable presets (`Vlog`, `Subject`, `Movement`, `Static` × `Stable`, `Balanced`, `Fast`, `Cinematic` × `Normal`, `Low Light`).
+- Added Step-2-only `Cinematic` profile, independent `Far Focus` (`OFF`, `Fast`, `Cinematic`), `Learn Background` (1/7/17 planes), LiveView Focus Map (`ROI` / `Edges` / `Tracking`), `AF Logging` (`OFF`, `RAM Only`, `Auto Save`, `Diagnostic`), and standalone HTML menu simulator (`tools/generate_menu.py`).
 
-## SmoothAF v0.8-pre-refactor — Experimental
+## SmoothAF v0.8.0-beta.1 — Historical Experimental Pre-release
 
-- Removed Canon AF Assist UNAVAILABLE adapter and all trigger UI.
-- Removed complete logging/history buffers, viewer, FIO export, and filesystem diagnostics.
-- Retained only one fixed-RAM telemetry record for score, timing, direction, step, state, error, and reason.
-- Preserved LiveView ROI/SAD/Laplacian measurement, bounded focus controllers, cancellation, timeout, task lifecycle, and passive monitor.
+- Prepared the initial public source tree with bounded AF, passive monitor, RAM/FIO logger, and cooperative `STOP` safety gates (`Build ID: 31912f4d2e08-600D.102`, size `131444` bytes).
+- Superseded by `v1.0` and current `main`.
 
-## SmoothAF v0.2.0 — Experimental
+## SmoothAF v0.2.0 — Historical Experimental Baseline
 
-- Preserved Legacy HC as the default bounded focus controller.
-- Added experimental Adaptive HC as an explicit selectable mode.
-- Added configurable fixed-size debug logging with a 32-entry circular buffer.
-- Added deterministic host tests and a Legacy HC versus Adaptive HC benchmark.
-- Added automatic local detection of the ignored Legacy Lua Fix tree and private `600D_102.SYM`, while retaining external path overrides.
-- Validated the ARM build with 23 dependencies for `600D`.
-
-### Physical test record
-
-The reported physical observations used an EOS 600D / Rebel T3i with firmware 1.0.2, Magic Lantern Legacy Lua Fix, EF 50mm f/1.8 STM, Step Size 3 and Laplacian. They were not a controlled same-scene comparison:
-
-- Legacy HC: `Search Limit`, score 2677, best 2877, mean 74, 1381 ms, 3 commands, 1 reversal.
-- Adaptive HC: `Search Limit`, score 3059, best 3087, mean 55, 2374 ms, 4 commands, 3 reversals.
-
-The module loaded, menus worked and micro-adjustments were observed. Large focus-distance changes were not recovered reliably. Debug Logging had no complete on-camera history viewer. Step Sizes 1 and 2 did not work in the recorded EF 50mm f/1.8 STM tests.
-
-This release is experimental. Its continuous path is not stable or guaranteed to avoid hunting, and it does not claim compatibility with other cameras, firmware, lenses or Legacy revisions. Host benchmarks are simulations and do not prove physical focus performance.
-
-## Historical baseline
-
-FastAF 0.1 artifacts and validation records remain unchanged.
+- Preserved Legacy HC as the initial bounded controller alongside experimental Adaptive HC, 32-entry debug circular buffer, and host test/benchmark harness.

@@ -81,12 +81,14 @@ static int smoothaf_scenario, smoothaf_profile=1, smoothaf_lighting, smoothaf_pr
 static void menu_numeric_toggle(int *p, int delta, int min, int max) { *p += delta; if (*p>max) *p=min; if (*p<min) *p=max; }
 #include "smoothaf_authorization.h"
 static struct smoothaf_authorization smoothaf_authorization;
-static int smoothaf_vlog_af_mode, smoothaf_operation_mode, smoothaf_post_move_settle;
+static int smoothaf_vlog_af_mode, smoothaf_operation_mode, smoothaf_post_move_settle, smoothaf_ep_cooldown;
 static int smoothaf_adaptive_stages, smoothaf_adaptive_budget = 8;
 static int smoothaf_spike_filter = 1;
 static int smoothaf_smart_peak = 5;
 static int smoothaf_smart_loss = 15;
 static int smoothaf_smart_far = 1;
+static int smoothaf_smart_far_budget = 16;
+static int smoothaf_smart_far_flat = 2;
 static int smoothaf_smart_max = 3;
 static int smoothaf_classic_peak = 5;
 static int smoothaf_classic_loss = 15;
@@ -151,11 +153,11 @@ static struct smoothaf_vlog_af smoothaf_vlog_af;
 static struct smoothaf_movie_recording_state smoothaf_movie_recording;
 static int smoothaf_movie_attempt_origin, smoothaf_vlog_direction;
 static int smoothaf_vlog_step = 3, smoothaf_vlog_episode_limit = 12;
-static int smoothaf_far_focus_recovery, smoothaf_vlog_metric, smoothaf_movie_active_experimental = 0;
+static int smoothaf_far_focus_recovery, smoothaf_far_budget = 8, smoothaf_far_flat = 2, smoothaf_vlog_metric, smoothaf_movie_active_experimental = 0;
 /* production globals */
 static unsigned clock_ms, starts, moves, first_lock, first_moves, last_drive, moved_at, relock;
 static int fast, lag, previous_pos, lens_ms;
-static int pos, target, flat, mirrored, smart, light_glitch, invalid_frame;
+static int pos, target, flat, mirrored, smart, light_glitch, invalid_frame, asym_rev, last_move_dir;
 static unsigned get_ms_clock(void) { return clock_ms; }
 static void msleep(unsigned delay)
 {
@@ -203,7 +205,7 @@ static int lens_focus(int dir, int step, int wait, int extra)
         return 1;
     }
     if (scene_test) assert(clock_ms>600 && clock_ms<1000);
-    assert(smoothaf_vlog_af.commands < (smart ? 12u : fast ? 10u : 16u));
+    assert(smoothaf_vlog_af.commands < (smoothaf_vlog_af.recovery_reserved_commands ? 20u : smart ? 12u : fast ? 10u : 16u));
     if (moves && smoothaf_vlog_af.commands)
     {
         unsigned gap = clock_ms - last_drive;
@@ -216,7 +218,10 @@ static int lens_focus(int dir, int step, int wait, int extra)
     if (smart && !flat) assert(step == 2);
     assert(smoothaf_vlog_af.armed && !smoothaf_task_stop_requested);
     assert(++moves <= 48);
-    pos += dir * step;
+    if (asym_rev && smoothaf_vlog_af.auto_probe_done && last_move_dir && dir != last_move_dir)
+        pos += (asym_rev++ == 1 ? 4 : 2) * dir * step;
+    else pos += dir * step;
+    last_move_dir = dir;
     clock_ms += lens_ms;
     last_drive = clock_ms;
     return 1;
@@ -244,7 +249,10 @@ static int smoothaf_measure(int *score, int *mean, int *sad, int *lap)
     if (flat == 2 && clock_ms >= 21500) target = 0;
     int visible = moves && clock_ms - last_drive < (unsigned)lag ? previous_pos : pos;
     if (mirrored) visible = -visible;
-    *score = *sad = flat && target != 0 ? 1000 : 4000 - 160 * abs(visible - target);
+    if (flat == 3)
+        *score = *sad = abs(visible - target) <= 6 ? 4000 - 160 * abs(visible - target) : 1000;
+    else
+        *score = *sad = flat && target != 0 ? 1000 : 4000 - 160 * abs(visible - target);
     if (smart && !flat)
     {
         *lap = *sad / 2;
@@ -327,21 +335,24 @@ int main(void)
     load_preset();
     load_preset();
     assert(!smoothaf_enabled && !smoothaf_movie_active_experimental && !starts);
+    assert(smoothaf_vlog_metric == SMOOTHAF_METRIC_SAD);
     assert(smoothaf_vlog_af_mode == SMOOTHAF_VLOG_AF_ACTIVE_CONTINUOUS);
     assert(smoothaf_vlog_algorithm == SMOOTHAF_ALGORITHM_CURRENT_VLOG);
     assert(smoothaf_monitor_interval == SMOOTHAF_MONITOR_INTERVAL_50);
-    assert(smoothaf_adaptive_budget == 8 && smoothaf_medium_step == 3);
+    assert(smoothaf_adaptive_budget == 8 && smoothaf_smart_max == 2 && smoothaf_medium_step == 2);
+    assert(smoothaf_smart_far == SMOOTHAF_FAR_CINEMATIC && smoothaf_smart_far_budget == 16);
     assert(smoothaf_vlog_direction == SMOOTHAF_VLOG_DIRECTION_AUTO);
     smoothaf_profile=3;
     smoothaf_tracking_preset_apply();
     assert(smoothaf_smart_max==2 && smoothaf_medium_step==2 && smoothaf_fine_step==2 &&
-           smoothaf_smart_far==SMOOTHAF_FAR_CINEMATIC && smoothaf_smart_loss==25);
+           smoothaf_smart_far==SMOOTHAF_FAR_CINEMATIC && smoothaf_smart_far_budget==16 &&
+           smoothaf_smart_far_flat==2 && smoothaf_smart_loss==25);
     smoothaf_vlog_configure_adaptive_episode(1,1);
     assert(smoothaf_vlog_af.step_ceiling==2 && smoothaf_vlog_af.far_enabled==SMOOTHAF_FAR_CINEMATIC);
     smoothaf_episode_begin_recovery(&smoothaf_vlog_af,100,1);
-    assert(smoothaf_vlog_af.recovery.mode==2 && smoothaf_vlog_af.recovery.budget==12);
+    assert(smoothaf_vlog_af.recovery.mode==2 && smoothaf_vlog_af.recovery.budget==16);
     smoothaf_vlog_af_stop(&smoothaf_vlog_af);
-    smoothaf_profile=1;
+    smoothaf_scenario=1; smoothaf_profile=1;
     smoothaf_tracking_preset_apply();
     /* Applying a preset with Enable ON is legal and does not arm a lens. */
     smoothaf_enabled = 1;
@@ -435,6 +446,7 @@ int main(void)
     smoothaf_monitor.enabled = smoothaf_monitor_task_requested = smoothaf_task_running = 0;
     smoothaf_smart_peak = smoothaf_classic_peak = 5;
     smoothaf_smart_loss = smoothaf_classic_loss = 15;
+    smoothaf_smart_far_flat = smoothaf_far_flat = 0;
     for (int run = -1; run < 7; run++)
     for (flat = 0; flat <= (run == 4 ? 1 : run == 5 ? 0 : 2); flat++)
     {
@@ -639,6 +651,51 @@ int main(void)
     for (int i = 0; i < 100; ++i) smoothaf_fio_tick();
     assert(!smoothaf_logger_fio_enabled && smoothaf_save_status == SMOOTHAF_SAVE_ERROR);
     assert(smoothaf_persist_fio.last_error == -2 && smoothaf_persist_fio.max_files_reached == 1);
+    /* Cinematic Far Flat Retry = 2x: two flat local episodes then Far recovery to HOLD. */
+    smoothaf_logger_fio_enabled = 0;
+    smoothaf_vlog_af_init(&smoothaf_vlog_af);
+    smoothaf_scenario = 0; smoothaf_profile = 3; smoothaf_lighting = 0;
+    smoothaf_tracking_preset_apply();
+    first_lock = first_moves = last_drive = moved_at = relock = 0;
+    clock_ms = moves = pos = mirrored = scene_test = light_glitch = invalid_frame = 0;
+    smart = 1; fast = 1; lag = 0; lens_ms = 100; target = 10; flat = 3;
+    smoothaf_authorization_init(&smoothaf_authorization);
+    assert(smoothaf_authorization_begin_episode(&smoothaf_authorization));
+    smoothaf_monitor_start(&smoothaf_monitor, 0, 0);
+    smoothaf_vlog_af_arm_continuous(&smoothaf_vlog_af, 1, 0);
+    smoothaf_vlog_af_set_auto_probe(&smoothaf_vlog_af, 1);
+    smoothaf_persist_logger_init(&smoothaf_persist_log);
+    smoothaf_persist_session_active = 0;
+    smoothaf_persist_logger_sync_config();
+    smoothaf_persist_session_start();
+    smoothaf_episode_begin(SMOOTHAF_EPISODE_EVENT_ARM);
+    smoothaf_monitor_task();
+    unsigned cin_far = 0;
+    for (unsigned i = 0; i < smoothaf_persist_log.head; ++i)
+        cin_far += smoothaf_persist_log.ring[i].event_type == SMOOTHAF_PERSIST_LOG_FAR_START;
+    assert(cin_far >= 1 && pos == 10 && smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_VALID);
+    /* Asymmetric 3x reversal test in Vlog Cinematic: re-approaches and locks HOLD in 1 episode. */
+    smoothaf_vlog_af_init(&smoothaf_vlog_af);
+    smoothaf_scenario = 0; smoothaf_profile = 3; smoothaf_lighting = 0;
+    smoothaf_tracking_preset_apply();
+    first_lock = first_moves = last_drive = moved_at = relock = 0;
+    clock_ms = moves = pos = flat = mirrored = scene_test = last_move_dir = 0;
+    light_glitch = invalid_frame = 1;
+    asym_rev = 1; smart = 1; fast = 1; lag = 0; lens_ms = 100; target = 8;
+    smoothaf_authorization_init(&smoothaf_authorization);
+    assert(smoothaf_authorization_begin_episode(&smoothaf_authorization));
+    smoothaf_monitor_start(&smoothaf_monitor, 0, 0);
+    smoothaf_vlog_af_arm_continuous(&smoothaf_vlog_af, 1, 0);
+    smoothaf_vlog_af_set_auto_probe(&smoothaf_vlog_af, 1);
+    smoothaf_persist_logger_init(&smoothaf_persist_log);
+    smoothaf_persist_session_active = 0;
+    smoothaf_persist_logger_sync_config();
+    smoothaf_persist_session_start();
+    smoothaf_episode_begin(SMOOTHAF_EPISODE_EVENT_ARM);
+    smoothaf_monitor_task();
+    asym_rev = last_move_dir = 0;
+    assert(pos == 8 && smoothaf_monitor.reference_state == SMOOTHAF_MONITOR_REF_VALID &&
+           smoothaf_vlog_af.episodes_completed == 1);
     printf("RAM export PASS (%u events, one closed file, retry gated)\n", records);
 }
 """

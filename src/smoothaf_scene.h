@@ -15,7 +15,7 @@ struct saf_scene {
     struct saf_plane bank[SAF_PLANES], frame, previous;
     int width, height, count, matched, similarity, stable;
     int target, candidate, streak, missing, product, occupied, have_previous;
-    int prior_target, prior_size, missing_streak, exposure_uncertain;
+    int prior_target, prior_size, missing_streak, exposure_uncertain, uncertain_streak;
     uint8_t foreground[SAF_CELLS];
 };
 struct saf_view {
@@ -87,7 +87,7 @@ static inline void saf_match(struct saf_scene *s, int allow_switch)
         int total=0, n=0, offset=0, border=0, agreement=0;
         int offsets[28]; /* perimeter: 2*9 + 2*5 */
         for (int i=0; i<63; i++) {
-            if (p->cell[i].variation>14 || (i>=9 && i<54 && i%9 && i%9!=8)) continue;
+            if (i>=54 || p->cell[i].variation>14 || (i>=9 && i%9 && i%9!=8)) continue;
             int d=s->frame.cell[i].y-p->cell[i].y;
             int j=border++;
             while (j>0 && offsets[j-1]>d) { offsets[j]=offsets[j-1]; j--; }
@@ -95,7 +95,7 @@ static inline void saf_match(struct saf_scene *s, int allow_switch)
         }
         if (border) offset=offsets[border/2];
         for (int j=0;j<border;j++) agreement+=smoothaf_abs(offsets[j]-offset)<=12;
-        int ambiguous=border<10 || agreement*3<border*2 || smoothaf_abs(offset)>80;
+        int ambiguous=border<6 || agreement*2<border || smoothaf_abs(offset)>80;
         /* Prefer coherent additive lighting changes, not a single bright
          * object or blinking LED. Large ambiguous changes suspend tracking. */
         if (ambiguous) offset=0;
@@ -114,6 +114,9 @@ static inline void saf_match(struct saf_scene *s, int allow_switch)
         }
     }
     s->exposure_uncertain=uncertain;
+    if (uncertain) {
+        if (s->uncertain_streak<3) s->uncertain_streak++;
+    } else s->uncertain_streak=0;
     if (s->matched<0) {
         s->missing=1; s->similarity=0; s->streak=0;
         return;
@@ -136,8 +139,10 @@ static inline void saf_match(struct saf_scene *s, int allow_switch)
         if (!support && i!=SAF_CENTER) continue;
         int moving=s->have_previous && smoothaf_abs(s->frame.cell[i].y-s->previous.cell[i].y)>10;
         int difference=saf_distance(s->frame.cell[i],p->cell[i],shift);
+        int center_zone = dx <= 1 && dy <= 1;
         int score=(difference>80 ? 40 : difference/2)+
-                  (s->target==i ? 30 : 0)+20-4*(dx+dy)+10*moving+support*3;
+                  (s->target==i ? (dx<=1 ? 30 : 12) : 0)+
+                  24-8*dx-4*dy+(center_zone ? 10 : 0)+10*moving+support*3;
         if (score>rank) { rank=score; winner=i; }
     }
     /* During a lens command, never move the ROI or learn subject motion. */
@@ -176,8 +181,10 @@ static inline void saf_match(struct saf_scene *s, int allow_switch)
     }
     s->missing_streak=0;
     /* Keep the current foreground region unless a product expansion
-     * explicitly requests center or the old target disappeared. */
-    if (!s->product && s->target>=0 && s->foreground[s->target]==1)
+     * explicitly requests center, the old target disappeared, or a lateral
+     * target (e.g. chair wing) can yield to an active central subject. */
+    if (!s->product && s->target>=0 && s->foreground[s->target]==1 &&
+        (smoothaf_abs(s->target%9-4)<=1 || smoothaf_abs(winner%9-4)>1))
         winner=s->target;
     if (s->candidate!=winner) { s->candidate=winner; s->streak=0; }
     if (s->streak<5) s->streak++;

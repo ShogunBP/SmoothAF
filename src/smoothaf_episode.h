@@ -233,7 +233,9 @@ static inline void smoothaf_episode_begin_recovery(
     struct smoothaf_vlog_af *af, int initial_score, int direction)
 {
     af->recovery_origin_position = af->current_position;
-    smoothaf_recovery_begin_mode(&af->recovery, initial_score, direction, af->far_enabled);
+    smoothaf_recovery_begin_custom(&af->recovery, initial_score, direction,
+                                   af->far_enabled, af->far_budget);
+    smoothaf_recovery_set_peak_pct(&af->recovery, af->peak_pct);
 }
 
 static inline void smoothaf_episode_commit_recovery_move(
@@ -337,6 +339,8 @@ static inline int smoothaf_episode_next_command(
             af->best_position - af->current_position == af->direction * af->command_step &&
             smoothaf_stage_step_valid(af->command_step))
             adaptive_step = af->command_step;
+        else if (af->reapproach_active)
+            adaptive_step = af->adaptive_fine_step;
         if (adaptive_step > 0)
         {
             if (af->adaptive_stage == SMOOTHAF_STAGE_EXTREME &&

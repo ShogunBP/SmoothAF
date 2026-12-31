@@ -626,8 +626,8 @@ static void test_budget_normalization_and_ceiling(void)
     const int budgets[] = { 1, 2, 3, 4, 8, 16 };
     size_t i;
     CHECK(SMOOTHAF_VLOG_AF_MAX_COMMANDS == 16 &&
-          SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS == 32,
-          "composed command ceiling is 16 plus 4 AUTO plus 8 recovery");
+          SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS == 44,
+          "composed command ceiling is 16 plus 4 AUTO plus 24 recovery");
     for (i = 0; i < sizeof(budgets) / sizeof(budgets[0]); ++i)
     {
         smoothaf_vlog_af_init(&af);

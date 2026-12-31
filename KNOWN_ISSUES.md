@@ -1,41 +1,29 @@
-# SmoothAF v0.8.0-beta.1 Known Issues
+# SmoothAF Known Issues & Technical Limits
 
-This release is **experimental** and is limited to the validated target: Canon EOS 600D / Rebel T3i, firmware 1.0.2, Magic Lantern Legacy Lua Fix, and the release candidate identified in the release manifest.
+SmoothAF is **experimental** and is validated only on the **Canon EOS 600D / Rebel T3i** (Firmware **1.0.2**, **Magic Lantern Legacy Lua Fix**) with the **Canon EF 50mm f/1.8 STM**.
 
-## Compatibility and evidence limits
+## Compatibility & Evidence Boundaries
 
-- No other camera, firmware, Magic Lantern branch, loader revision or lens is validated.
-- Host tests prove deterministic software contracts only; they do not prove camera ABI compatibility, optical focus quality or safe physical displacement.
-- ARM compilation and `Will load on: 600D` prove build-time dependency resolution only.
-- `lens_focus()` success proves an API result, not physical lens movement.
-- The recorded physical observations used a Canon EF 50mm f/1.8 STM and Step Size 3. They were not a controlled comparison and do not generalize to other lenses.
+- No other camera body, firmware version, Magic Lantern branch, loader revision, or lens is validated.
+- Host tests validate deterministic C state machines and safety invariants only; they do not prove camera ABI compatibility, optical focus accuracy, or DryOS interrupt scheduling.
+- ARM compilation and `Will load on: 600D` prove build-time symbol resolution only.
+- `lens_focus()` returning success proves API acceptance, not guaranteed optical displacement on uncalibrated lenses.
 
-## Focus behavior
+## Focus & Lens Behavior (EF 50mm f/1.8 STM)
 
-- The search may fail when the lens starts far from the target.
-- Step Sizes 1 and 2 did not work in the recorded EF 50mm f/1.8 STM tests; this is an observation, not a universal lens rule.
-- Hunting, environmental changes, low texture, blur, invalid measurements and lighting changes can prevent convergence or pause the controller.
-- `STABLE` is not a claim of perfect focus.
-- Recovery and Adaptive HC remain experimental and bounded; they are not guarantees of optical recovery.
+- **Step Sizes:** Physical logs (`SMTH000..069`) show **Step Size 2** (~`78–80 ms` median across 12,931 calls) and **Step Size 3** (~`351–352 ms` median across 2,165 calls) moving the EF 50mm f/1.8 STM. **Step Size 1** did not reliably move the lens in recorded tests and is excluded from automated AF.
+- **Asymmetric Reversal Jump:** On the EF 50mm f/1.8 STM, reversing direction after an overshoot can jump farther than the forward step. SmoothAF mitigates this with `Peak Tolerance %`, post-`BRACKET` continuation, and a single forward re-approach (`reapproach_active`), though extreme shallow-DoF scenes (e.g., f/1.8 side-profile with high-contrast glasses against a plain wall) can still lock onto higher-contrast edges.
+- **Severe Defocus & Flat Curves:** Very low-contrast, flat-wall, or dimly lit scenes can hit `SEARCH_LIMIT` or `WAIT SCENE` until `Far Focus` triggers (`1x..3x` `Far Flat Retry`) or contrast changes.
+- **No Face Detection:** `Learn Background` and ROI selection use contrast/luminance grids (`SAD` / `Laplacian` + 9×7 background matching), not face or eye detection. Large dark foreground objects (e.g., a chair) can compete with the subject if not excluded or centered.
 
-## Movie and continuous modes
+## Movie, Continuous Modes & Unload Safety
 
-- Continuous AF is not a stable, generally validated feature.
-- `ACTIVE CONTINUOUS` is explicitly experimental and is not a normal-use or release-stability claim. It may hunt, stop, pause, reject an episode or exhaust its bounded acquisition budget.
-- Movie Active requires explicit experimental authorization and is restricted to normal H.264 recording by source gates. RAW/custom recording and competing focus controllers remain blocked.
-- Movie Dry Run is read-only and does not call the lens adapter.
-- Stop is cooperative. A synchronous `lens_focus(wait=1)` call may finish after STOP.
-- The Legacy loader has no general task join/kill guarantee. Unloading or reloading while a task is active is unsafe.
+- `ACTIVE` and `ACTIVE CONTINUOUS` remain experimental, bounded paths; they can still hunt, pause, or exhaust acquisition budgets under challenging lighting or motion.
+- Movie Active is restricted by source gates to normal H.264 recording (`RAW`/custom recording and competing Canon focus controllers remain blocked). Movie Dry Run is read-only.
+- **Cooperative STOP:** `STOP` cannot interrupt an in-flight synchronous `lens_focus(wait=1)` call until the Canon driver returns.
+- **Module Unload Hazard:** The Magic Lantern Legacy loader provides no general task join/kill guarantee. Never unload or reload `smoothaf.mo` while a task is active.
 
-## Logging and diagnostics
+## Logging & Diagnostics
 
-- Persistent logging/FIO is disabled by default and has not been physically validated on an SD card.
-- RAM telemetry and host logger tests do not establish physical card, cache, DMA or camera-runtime behavior.
-- Diagnostic and benchmark output must be interpreted with its evidence class; `(SIMULATION)` output is not camera evidence.
-
-## Release status
-
-- This is a pre-release / experimental build, not a stable release.
-- No automatic SD-card installation is provided.
-- Do not use this module to replace firmware, `AUTOEXEC.BIN` or the Magic Lantern loader.
-- Report the exact camera, firmware, Legacy revision, lens, Step Size, starting-focus condition, Build ID, SHA-256 and diagnostic status when reporting an issue.
+- `Auto Save` and `Save RAM Log` write to `ML/LOGS/SMTHnnn.LOG` via a separate consumer task; if the RAM ring saturates under high event rates, `DROP` counters record lost events while reserving terminal `EPISODE_END` / `SESSION_END` slots.
+- `(SIMULATION)` rows in host test output are deterministic host traces, not physical camera telemetry.

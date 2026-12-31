@@ -87,7 +87,7 @@ def analyze(paths):
                 elif event == "STEP_REASON":
                     print(f"  EP {eid}  sondagem {data[0]}  score {data[1]}  ref {data[2]}  aproximação {data[4]}  limites {data[5]}")
                 elif event == "FAR_REASON":
-                    print(f"  EP {eid}  Far por {label(('score baixo','limite anterior (legado)','perda severa confirmada'), data[0])}  score {data[1]}  ref {data[2]}")
+                    print(f"  EP {eid}  Far por {label(('score baixo','busca local plana','perda severa confirmada'), data[0])}  score {data[1]}  ref {data[2]}")
                 elif event == "BACKGROUND_SCAN":
                     print(f"  Fundo: habilitado {data[0]}, scan status {data[1]}, planos {data[2]}/{data[3]}, resolução {data[4]}x{data[5]}")
                 elif event == "SAMPLE_TIMING":

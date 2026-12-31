@@ -95,7 +95,31 @@ static inline int smoothaf_operation_allows_automatic_episode(int mode)
      SMOOTHAF_VLOG_AF_MAX_RECOVERY_COMMANDS)
 #define SMOOTHAF_VLOG_AF_MAX_REVERSALS  1
 #define SMOOTHAF_VLOG_AF_COOLDOWN_MS    1000
+#define SMOOTHAF_EP_COOLDOWN_1000       0
+#define SMOOTHAF_EP_COOLDOWN_750        1
+#define SMOOTHAF_EP_COOLDOWN_500        2
+#define SMOOTHAF_EP_COOLDOWN_300        3
+#define SMOOTHAF_EP_COOLDOWN_200        4
 #define SMOOTHAF_VLOG_AF_TIMEOUT_MS     8000
+
+static inline int smoothaf_ep_cooldown_normalize(int index)
+{
+    if (index < SMOOTHAF_EP_COOLDOWN_1000 || index > SMOOTHAF_EP_COOLDOWN_200)
+        return SMOOTHAF_EP_COOLDOWN_1000;
+    return index;
+}
+
+static inline uint32_t smoothaf_ep_cooldown_ms_for(int index)
+{
+    switch (index)
+    {
+        case SMOOTHAF_EP_COOLDOWN_750: return 750u;
+        case SMOOTHAF_EP_COOLDOWN_500: return 500u;
+        case SMOOTHAF_EP_COOLDOWN_300: return 300u;
+        case SMOOTHAF_EP_COOLDOWN_200: return 200u;
+        default: return SMOOTHAF_VLOG_AF_COOLDOWN_MS;
+    }
+}
 #define SMOOTHAF_VLOG_AF_MAX_CONSECUTIVE_FAILURES 2
 #define SMOOTHAF_VLOG_AF_MAX_NEUTRAL_LIMIT_STREAK 3
 #define SMOOTHAF_VLOG_AF_NEUTRAL_BACKOFF_MS 2000
@@ -450,8 +474,10 @@ struct smoothaf_vlog_af
     int mode;
     int algorithm;
     int fast_tracking;
-    int peak_pct, far_enabled, step_floor, step_ceiling, spike_retried;
+    int peak_pct, far_enabled, far_budget, far_flat_trigger, step_floor, step_ceiling, spike_retried;
     int lighting_retried;
+    int reapproach_active;
+    uint32_t episode_cooldown_ms;
     int controller_initialized;
     int controller_step;
     /* Vlog Step is captured when an episode is configured.  Menu edits are
@@ -1152,6 +1178,15 @@ static inline int smoothaf_vlog_af_should_resume_continuous(
 /* Initial acquisition is a separate, explicitly bounded authorization.  It is
  * consumed once per provisional-reference epoch, so the same unfocused scene
  * cannot generate an unlimited sequence of lens commands. */
+static inline int smoothaf_vlog_af_max_acquisition_attempts(
+    const struct smoothaf_vlog_af *af)
+{
+    return af->far_enabled &&
+           af->far_flat_trigger >= SMOOTHAF_VLOG_AF_MAX_ACQUISITION_ATTEMPTS
+         ? af->far_flat_trigger + 1
+         : SMOOTHAF_VLOG_AF_MAX_ACQUISITION_ATTEMPTS;
+}
+
 static inline int smoothaf_vlog_af_should_acquire_automatic(
     const struct smoothaf_vlog_af *af, int reference_state, int reference_epoch,
     int mode, int enabled, uint32_t now)
@@ -1167,7 +1202,7 @@ static inline int smoothaf_vlog_af_should_acquire_automatic(
     if (af->session_acquisitions >= SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS)
         return 0;
     if (af->acquisition_epoch == reference_epoch &&
-        af->acquisition_attempts >= SMOOTHAF_VLOG_AF_MAX_ACQUISITION_ATTEMPTS)
+        af->acquisition_attempts >= smoothaf_vlog_af_max_acquisition_attempts(af))
         return 0;
     if (af->cooldown_next_episode &&
         (int32_t)(now - af->cooldown_until_ms) < 0) return 0;
@@ -1214,7 +1249,7 @@ static inline int smoothaf_vlog_af_acquisition_exhausted(
 {
     return reference_state == SMOOTHAF_MONITOR_REF_PROVISIONAL &&
            ((af->acquisition_epoch == reference_epoch &&
-             af->acquisition_attempts >= SMOOTHAF_VLOG_AF_MAX_ACQUISITION_ATTEMPTS) ||
+             af->acquisition_attempts >= smoothaf_vlog_af_max_acquisition_attempts(af)) ||
             af->session_acquisitions >= SMOOTHAF_VLOG_AF_MAX_SESSION_ACQUISITIONS);
 }
 
@@ -1404,6 +1439,10 @@ static inline void smoothaf_vlog_af_init(struct smoothaf_vlog_af *af)
     af->fast_tracking = 0;
     af->peak_pct = 5;
     af->far_enabled = 0;
+    af->far_budget = SMOOTHAF_RECOVERY_FAST_COMMANDS;
+    af->far_flat_trigger = 0;
+    af->episode_cooldown_ms = SMOOTHAF_VLOG_AF_COOLDOWN_MS;
+    af->reapproach_active = 0;
     af->step_floor = 2;
     af->step_ceiling = 3;
     af->lighting_retried = af->spike_retried = 0;
@@ -1581,6 +1620,7 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
                                                 int mode, int direction,
                                                 int baseline)
 {
+    uint32_t cooldown_ms = af->episode_cooldown_ms ? af->episode_cooldown_ms : SMOOTHAF_VLOG_AF_COOLDOWN_MS;
     uint32_t completed = af->episodes_completed;
     int algorithm = af->algorithm;
     int limit = af->episode_limit;
@@ -1636,6 +1676,10 @@ static inline void smoothaf_vlog_af_new_episode(struct smoothaf_vlog_af *af,
     af->fast_tracking = 0;
     af->peak_pct = 5;
     af->far_enabled = 0;
+    af->far_budget = SMOOTHAF_RECOVERY_FAST_COMMANDS;
+    af->far_flat_trigger = 0;
+    af->episode_cooldown_ms = cooldown_ms;
+    af->reapproach_active = 0;
     af->step_floor = 2;
     af->step_ceiling = 3;
     af->lighting_retried = af->spike_retried = 0;
@@ -1808,6 +1852,8 @@ static inline void smoothaf_vlog_af_start_automatic_episode(
     int acquisition_epoch = af->acquisition_epoch;
     int acquisition_attempts = af->acquisition_attempts;
     int session_acquisitions = af->session_acquisitions;
+    int far_budget = af->far_budget;
+    int far_flat_trigger = af->far_flat_trigger;
     uint32_t algorithm_limit = af->algorithm_command_limit;
     smoothaf_vlog_af_new_episode(af, mode, direction, baseline);
     af->continuous_armed = continuous;
@@ -1819,6 +1865,8 @@ static inline void smoothaf_vlog_af_start_automatic_episode(
     af->acquisition_epoch = acquisition_epoch;
     af->acquisition_attempts = acquisition_attempts;
     af->session_acquisitions = session_acquisitions;
+    af->far_budget = far_budget;
+    af->far_flat_trigger = far_flat_trigger;
     af->acquisition_attempt_active = 0;
     af->recovery_reserved_commands = 0;
     af->auto_probe_enabled = auto_probe;
@@ -1843,7 +1891,8 @@ static inline void smoothaf_vlog_af_complete_automatic_episode(
     struct smoothaf_vlog_af *af, uint32_t now)
 {
     int locked = af->fast_tracking && af->episode_result == SMOOTHAF_VLOG_AF_RESULT_CONVERGED;
-    uint32_t cooldown = locked ? 100u : SMOOTHAF_VLOG_AF_COOLDOWN_MS;
+    uint32_t configured_cd = af->episode_cooldown_ms ? af->episode_cooldown_ms : SMOOTHAF_VLOG_AF_COOLDOWN_MS;
+    uint32_t cooldown = locked ? 100u : configured_cd;
     af->armed = 0;
     af->awaiting_result = 0;
     af->state = SMOOTHAF_VLOG_AF_COMPLETE;
@@ -1936,7 +1985,8 @@ static inline int smoothaf_retry_lighting_sample(struct smoothaf_vlog_af *af,
 static inline int smoothaf_retry_spike(struct smoothaf_vlog_af *af, int score, uint32_t now)
 {
     if (!af->fast_tracking || af->spike_retried || af->previous_score <= 0 ||
-        score <= af->previous_score + af->previous_score / 2 ||
+        (score <= af->previous_score + af->previous_score / 2 &&
+         score * 2 >= af->previous_score) ||
         !smoothaf_retry_lighting_sample(af, now)) return 0;
     /* Share the single extra frame allowance with exposure retries. */
     af->spike_retried = 1;
@@ -2339,7 +2389,7 @@ static inline int smoothaf_vlog_af_record_result(
         af->adaptive_lifecycle == SMOOTHAF_ADAPTIVE_SEARCHING &&
         af->best > af->initial_score + smoothaf_vlog_af_deadband(af->initial_score) &&
         score >= af->best - smoothaf_peak_band(af->best, af->peak_pct) &&
-        (returned || (delta <= deadband && delta >= -smoothaf_peak_band(af->best, af->peak_pct))))
+        (returned || af->reapproach_active || (delta <= deadband && delta >= -smoothaf_peak_band(af->best, af->peak_pct))))
     {
         smoothaf_vlog_af_open_candidate(af, score, delta);
         af->previous_score = score;
@@ -2448,6 +2498,18 @@ static inline int smoothaf_vlog_af_record_result(
             af->state = SMOOTHAF_VLOG_AF_PROBING;
             return 0;
         }
+        if (adaptive && af->fast_tracking && !af->reapproach_active &&
+            af->reversals == SMOOTHAF_VLOG_AF_MAX_REVERSALS &&
+            af->best > af->initial_score + smoothaf_vlog_af_deadband(af->initial_score))
+        {
+            /* First reversal landed worse than the overshoot itself (STM reversal
+             * jump past peak). Re-advance in the original climbing direction once. */
+            af->reapproach_active = 1;
+            af->reversals++;
+            af->direction = -af->direction;
+            af->state = SMOOTHAF_VLOG_AF_PROBING;
+            return 0;
+        }
     }
     else
     {
@@ -2465,7 +2527,7 @@ static inline int smoothaf_vlog_af_record_result(
     }
     af->armed = 0;
     af->state = SMOOTHAF_VLOG_AF_COMPLETE;
-    af->cooldown_until_ms = now + SMOOTHAF_VLOG_AF_COOLDOWN_MS;
+    af->cooldown_until_ms = now + (af->episode_cooldown_ms ? af->episode_cooldown_ms : SMOOTHAF_VLOG_AF_COOLDOWN_MS);
     af->cooldown_next_episode = 1;
     af->wait_for_blur_clear = 1;
     return 0;
@@ -2774,7 +2836,9 @@ static inline void smoothaf_monitor_tracking_update(
     /* Two unproductive bidirectional sweeps are enough. Keep observing
      * the ROI without driving until contrast changes consistently. */
     if (post_move && !af->armed && af->fast_tracking && af->auto_probe_enabled &&
-        af->neutral_limit_streak >= 2 &&
+        af->neutral_limit_streak >=
+            (af->far_enabled && af->far_flat_trigger >= 2
+             ? af->far_flat_trigger + 1 : 2) &&
         (af->episode_result == SMOOTHAF_VLOG_AF_RESULT_SEARCH_LIMIT ||
          af->episode_result == SMOOTHAF_VLOG_AF_RESULT_BEST_NOT_RECOVERED) &&
         af->best <= af->initial_score + smoothaf_deadband(af->initial_score) &&

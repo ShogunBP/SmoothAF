@@ -18,8 +18,10 @@ int main(void)
         assert(p.travel == (s==2 ? 5 : 4));
         assert(p.budget == (s==2 ? 10 : 8));
         assert(p.low_light == l);
-        assert(p.max_step==(r==3?2:3));
-        assert(p.far_mode==(r==3||(!r&&!s)?2:1));
+        assert(p.max_step==((!s||r==3)?2:3));
+        assert(p.far_mode==((!s||r==3)?2:1));
+        assert(p.far_budget==(p.far_mode==2?16:8));
+        assert(p.far_flat==(r==0?3:r==2?1:2));
         count++;
     }
     struct smoothaf_preset p = smoothaf_preset_values(-1,99,0);

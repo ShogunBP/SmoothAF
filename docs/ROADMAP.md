@@ -1,14 +1,11 @@
 # SmoothAF Roadmap
 
-These are future objectives and hypotheses, not implemented features.
+These are planned next steps and open engineering goals, not yet completed features.
 
-- Calibrate focus-step behavior across additional tested lenses.
-- Improve bounded recovery when the starting focus position is far from the target without unbounded scanning.
-- Validate additional Legacy camera ports only when matching symbol tables and physical hardware are available.
-- Add safe integration tests at a reproducible Legacy seam.
-- Improve release packaging while preserving manual installation and rollback.
-- Before `v0.8.0-beta.1`, perform repository hygiene: audit tracked/untracked/ignored content, keep source/tests/reproducible tools/public documentation, exclude local logs, agent configuration, experimental artifacts and private build inputs, and publish the verified `smoothaf.mo` only as a GitHub Release attachment.
-- Keep the v0.4 Canon AF Assist adapter unavailable until a verified C API, ABI, symbol resolution, cancellation contract and controlled hardware evidence exist; then investigate Trigger, Repeat and Focus Monitor only through staged, manual, out-of-recording PoCs in [Research](RESEARCH.md).
-- Consider an asynchronous Vlog Monitor only after the passive v0.5 viewer is validated. A future task must measure periodically without any automatic lens movement and must first establish DIGIC IV cost, interval, smoothing, hysteresis and invalid-frame handling.
+- **Multi-Lens Calibration:** Benchmark `lens_focus()` step durations, reversal symmetry, and settle latency on additional Canon EF / EF-S lenses beyond the EF 50mm f/1.8 STM.
+- **Additional Camera Ports:** Validate additional Magic Lantern Legacy targets beyond EOS 600D / 1.0.2 when matching symbol tables and physical hardware are available.
+- **Low-Light & Side-Profile Robustness:** Improve target retention in dim lighting and shallow-DoF side profiles (such as f/1.8 with high-contrast background edges) without increasing hunting.
+- **Faster Safe Refocusing:** Evaluate real-world `Episode Cooldown` (`500 ms` / `300 ms`) and `Post-Move Settle` tuning per preset once EF 50mm STM physical logs confirm low hunting rates.
+- **Automated Release Packaging:** Continue refining reproducible Docker host + ARM builds, HTML menu/timing generators, and clean `v2.0` release promotion.
 
-Continuous AF remains unsupported, while Movie ACTIVE/ACTIVE CONTINUOUS and recording-time movement remain explicitly experimental and unvalidated for normal use. The read-only H.264 Movie Dry Run probe and source-gated Movie movement path must preserve the existing technical gates, cooperative Stop, single-task ownership and bounded budgets.
+Continuous AF and H.264 Movie tracking remain bounded experimental paths under strict safety gates (`Enable`, cooperative `STOP`, single-task ownership, and RAW/custom recording exclusions).

@@ -240,7 +240,7 @@ static inline enum smoothaf_auto_result smoothaf_auto_probe_run(
 
 /* Experimental confidence gates: very dark or almost textureless scenes are
  * reported as "No Confidence" instead of being searched. */
-#define SMOOTHAF_MIN_LUMA       16
+#define SMOOTHAF_MIN_LUMA       10
 #define SMOOTHAF_MIN_SCORE      64
 
 enum smoothaf_hc_action

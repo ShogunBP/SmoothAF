@@ -4,7 +4,7 @@
 
 SmoothAF is an experimental single-shot contrast autofocus module integrated into a compatible Magic Lantern Legacy Lua Fix tree. The repository is not a complete Magic Lantern tree. The Legacy tree supplies module headers, build conventions, camera-specific symbols, menu APIs, LiveView VRAM access, task APIs, semaphores and `lens_focus()`.
 
-See [Development](DEVELOPMENT.md) for integration and build inputs, [Research](RESEARCH.md) for unvalidated investigations, and [Testing](TESTING.md) for evidence and limits.
+See [Development](DEVELOPMENT.md) for integration and build inputs, [Testing](TESTING.md) for evidence and limits, and `docs/dev/studies/RESEARCH.md` for archived unvalidated investigations.
 
 ## Runtime safety model
 

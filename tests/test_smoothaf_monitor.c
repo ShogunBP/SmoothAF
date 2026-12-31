@@ -2249,7 +2249,7 @@ int main(void)
     CHECK(SMOOTHAF_VLOG_AF_MAX_COMMANDS == 16 &&
           SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS ==
               (16 + SMOOTHAF_AUTO_MAX_COMMANDS + SMOOTHAF_RECOVERY_MAX_COMMANDS) &&
-          SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS == 32 &&
+          SMOOTHAF_VLOG_AF_MAX_EPISODE_COMMANDS == 44 &&
           SMOOTHAF_VLOG_AF_MAX_REVERSALS == 1,
           "local search supports bounded one-to-sixteen command budgets plus AUTO/recovery reservations");
     CHECK(af.post_move_score == 1100 && af.score_delta == 100,
@@ -2398,6 +2398,41 @@ int main(void)
     smoothaf_monitor_accept(&m, &s, 8800);
     CHECK(m.metrics.invalid == 1, "invalid sample counted separately");
     CHECK(m.reference == 900, "invalid sample does not alter reference");
+
+    CHECK(smoothaf_ep_cooldown_ms_for(SMOOTHAF_EP_COOLDOWN_1000) == 1000u &&
+          smoothaf_ep_cooldown_ms_for(SMOOTHAF_EP_COOLDOWN_750) == 750u &&
+          smoothaf_ep_cooldown_ms_for(SMOOTHAF_EP_COOLDOWN_500) == 500u &&
+          smoothaf_ep_cooldown_ms_for(SMOOTHAF_EP_COOLDOWN_300) == 300u &&
+          smoothaf_ep_cooldown_ms_for(SMOOTHAF_EP_COOLDOWN_200) == 200u,
+          "episode cooldown helper maps configured indices");
+
+    /* Asymmetric reversal jump past peak triggers 1 re-approach and opens CANDIDATE. */
+    {
+        struct smoothaf_vlog_af raf;
+        smoothaf_vlog_af_init(&raf);
+        smoothaf_vlog_af_arm_continuous(&raf, 1, 0);
+        smoothaf_vlog_af_set_auto_probe(&raf, 0);
+        smoothaf_vlog_af_start_continuous_episode(&raf, 1, 2000);
+        smoothaf_episode_configure_adaptive(&raf, 1, 1, 1, 1, 4, 2, 2, 2, 8);
+        raf.fast_tracking = 1;
+        raf.peak_pct = 5;
+        smoothaf_vlog_af_record_command(&raf, 100); raf.current_position += 2;
+        CHECK(smoothaf_vlog_af_record_result(&raf, 3409, 200) == 1, "climbed");
+        smoothaf_vlog_af_record_command(&raf, 300); raf.current_position += 2;
+        CHECK(smoothaf_vlog_af_record_result(&raf, 3100, 400) == 0 &&
+              raf.reversals == 1 && raf.direction == -1, "reversed after overshoot");
+        smoothaf_vlog_af_record_command(&raf, 500); raf.current_position -= 6;
+        CHECK(smoothaf_vlog_af_record_result(&raf, 1642, 600) == 0 &&
+              raf.reapproach_active == 1 && raf.direction == 1,
+              "asymmetric reversal jump triggers forward re-approach");
+        smoothaf_vlog_af_record_command(&raf, 700); raf.current_position += 2;
+        CHECK(smoothaf_vlog_af_record_result(&raf, 2700, 800) == 1 &&
+              raf.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_SEARCHING, "re-approaching");
+        smoothaf_vlog_af_record_command(&raf, 900); raf.current_position += 2;
+        CHECK(smoothaf_vlog_af_record_result(&raf, 3380, 1000) == 1 &&
+              raf.adaptive_lifecycle == SMOOTHAF_ADAPTIVE_CANDIDATE,
+              "re-approach opens CANDIDATE once within peak tolerance");
+    }
 
     smoothaf_monitor_stop(&m);
     CHECK(!m.enabled && m.state == SMOOTHAF_MONITOR_IDLE, "stop freezes session");
